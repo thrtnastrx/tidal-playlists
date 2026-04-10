@@ -1,0 +1,39 @@
+# TIDAL Playlist Rotator — Docker Compose (Linux + X11 GUI)
+#
+# Prerequisites on the host:
+#   xhost +local:docker
+#
+# Run (foreground):
+#   docker compose up --build
+#
+# Remote / headless server (e.g. host IP 172.16.20.208):
+#   1. In developer.tidal.com register Redirect URI exactly:
+#        http://172.16.20.208:8765/callback
+#      (use your real host IP or DNS name; path must be /callback)
+#   2. Set the same URI in the app (API Settings) or via env below before first save.
+#   3. From your laptop browser, open TIDAL login; the redirect must reach this host:8765.
+#
+# Data (SQLite + settings) persists in the named volume `tidal_rotator_data`.
+# Port 8765 must be published for OAuth (and matches the redirect URI port).
+
+services:
+  tidal-playlist-rotator:
+    build: .
+    image: tidal-playlist-rotator:local
+    container_name: tidal-playlist-rotator
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      # Optional defaults when settings were never saved in the volume:
+      # TIDAL_DEFAULT_REDIRECT_URI: http://172.16.20.208:8765/callback
+      # TIDAL_DEFAULT_SCOPE: collection.read collection.write playlists.read playlists.write
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
+    stdin_open: true
+    tty: true
+
+volumes:
+  tidal_rotator_data:
