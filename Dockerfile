@@ -22,6 +22,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libegl1 \
+    libxcb-util1 \
+    xvfb \
     libglib2.0-0 \
     libsm6 \
     libice6 \
@@ -55,9 +57,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY tidal_playlist_rotator_v6_6.py .
+COPY docker-entrypoint.sh /docker-entrypoint.sh
 
 RUN useradd --create-home --uid 1000 appuser \
-    && chown -R appuser:appuser /app
+    && chown -R appuser:appuser /app \
+    && chmod +x /docker-entrypoint.sh
 USER appuser
 
-ENTRYPOINT ["python3", "tidal_playlist_rotator_v6_6.py"]
+ENTRYPOINT ["/docker-entrypoint.sh"]

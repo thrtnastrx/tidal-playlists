@@ -1,0 +1,13 @@
+# Optional: use the host's real X11 display (Linux desktop / ssh -Y).
+#   xhost +local:docker
+#   export DISPLAY="${DISPLAY:-:0}"
+#   docker compose -f docker-compose.yml -f docker-compose.host-x11.yml up --build
+#
+services:
+  tidal-playlist-rotator:
+    environment:
+      USE_XVFB: "0"
+      DISPLAY: ${DISPLAY:-:0}
+    volumes:
+      - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw

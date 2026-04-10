@@ -1,10 +1,14 @@
-# TIDAL Playlist Rotator — Docker Compose (Linux + X11 GUI)
+# TIDAL Playlist Rotator — Docker Compose
 #
-# Prerequisites on the host:
-#   xhost +local:docker
+# Default: headless-friendly — starts Xvfb inside the container (USE_XVFB=1) so Qt
+# does not need a host monitor. OAuth still uses port 8765 on the host.
 #
 # Run (foreground):
 #   docker compose up --build
+#
+# To use the host's real X11 session instead (Linux desktop / SSH X11 forwarding):
+#   xhost +local:docker
+#   docker compose -f docker-compose.yml -f docker-compose.host-x11.yml up --build
 #
 # Remote / headless server (e.g. host IP 172.16.20.208):
 #   1. In developer.tidal.com register Redirect URI exactly:
@@ -25,12 +29,12 @@ services:
     ports:
       - "8765:8765"
     environment:
-      DISPLAY: ${DISPLAY:-:0}
+      USE_XVFB: ${USE_XVFB:-1}
+      # DISPLAY is set by docker-entrypoint.sh when USE_XVFB=1 (Xvfb :99).
       # Optional defaults when settings were never saved in the volume:
       # TIDAL_DEFAULT_REDIRECT_URI: http://172.16.20.208:8765/callback
       # TIDAL_DEFAULT_SCOPE: collection.read collection.write playlists.read playlists.write
     volumes:
-      - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
     stdin_open: true
     tty: true
