@@ -24,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libegl1 \
     libxcb-util1 \
     xvfb \
+    xauth \
     libglib2.0-0 \
     libsm6 \
     libice6 \
