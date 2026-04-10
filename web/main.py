@@ -241,9 +241,14 @@ def create_app() -> FastAPI:
             source_id = ""
         else:
             raw_src = str(data.get("source_playlist_id") or "").strip()
+            if not raw_src:
+                raw_src = str(data.get("source_playlist_text") or "").strip()
             source_id = tidal.extract_playlist_id(raw_src) or raw_src
             if not source_id:
-                return RedirectResponse("/?err=" + urllib.parse.quote("Choose or paste a source playlist."), 303)
+                return RedirectResponse(
+                    "/?err=" + urllib.parse.quote("Choose a source playlist from the list or paste URL/UUID."),
+                    303,
+                )
         targets = [str(x).strip() for x in form.getlist("target_ids") if str(x).strip()]
         if not targets:
             return RedirectResponse("/?err=" + urllib.parse.quote("Select at least one target playlist."), 303)

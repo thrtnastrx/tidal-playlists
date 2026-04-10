@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>TIDAL Playlist Rotator (Web)</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; background: #1a1d23; color: #e8eaed; }
+    body { max-width: 960px; margin: 0 auto; padding: 1rem 1.25rem 3rem; }
+    h1 { font-size: 1.35rem; font-weight: 600; }
+    h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; color: #9aa0a6; }
+    a { color: #8ab4f8; }
+    .card { background: #252830; border-radius: 8px; padding: 1rem 1.25rem; margin: 0.75rem 0; }
+    label { display: block; margin: 0.35rem 0 0.15rem; font-size: 0.85rem; color: #bdc1c6; }
+    input[type=text], input[type=password], input[type=number], select, textarea {
+      width: 100%; max-width: 100%; box-sizing: border-box; padding: 0.45rem 0.5rem;
+      border-radius: 4px; border: 1px solid #3c4043; background: #1a1d23; color: #e8eaed;
+    }
+    select[multiple] { min-height: 160px; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin: 0.5rem 0; }
+    button, .btn {
+      display: inline-block; padding: 0.5rem 1rem; border-radius: 6px; border: none;
+      background: #8ab4f8; color: #202124; font-weight: 600; cursor: pointer; text-decoration: none;
+      font-size: 0.9rem;
+    }
+    button.secondary { background: #3c4043; color: #e8eaed; }
+    .msg-err { background: #5c2b29; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
+    .msg-ok { background: #1e3a2f; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
+    pre.log {
+      background: #0d1117; padding: 0.75rem; border-radius: 6px; font-size: 0.75rem;
+      overflow: auto; max-height: 280px; white-space: pre-wrap; word-break: break-word;
+    }
+    .hint { font-size: 0.8rem; color: #9aa0a6; margin-top: 0.25rem; }
+  </style>
+</head>
+<body>
+  <h1>TIDAL Playlist Rotator</h1>
+  <p class="hint">Use the same SQLite data as the desktop/VNC app. Set <strong>Redirect URI</strong> to
+    <code>http://&lt;host&gt;:8080/auth/callback</code> here and in <a href="https://developer.tidal.com" target="_blank" rel="noopener">developer.tidal.com</a>.</p>
+
+  {% if err %}
+  <div class="msg-err">Error: {{ err }}</div>
+  {% endif %}
+  {% if ok %}
+  <div class="msg-ok">{{ ok }}</div>
+  {% endif %}
+
+  <h2>API settings</h2>
+  <div class="card">
+    <form method="post" action="/settings/save">
+      <label for="client_id">Client ID</label>
+      <input id="client_id" name="client_id" type="text" value="{{ settings.get('client_id', '') }}" autocomplete="off"/>
+
+      <label for="client_secret">Client Secret</label>
+      <input id="client_secret" name="client_secret" type="password" value="{{ settings.get('client_secret', '') }}" autocomplete="off"/>
+
+      <label for="redirect_uri">Redirect URI</label>
+      <input id="redirect_uri" name="redirect_uri" type="text" value="{{ settings.get('redirect_uri') or default_redirect }}" required/>
+      <p class="hint">For this web UI use port <strong>8080</strong> and path <code>/auth/callback</code>.</p>
+
+      <label for="scope">Scope</label>
+      <input id="scope" name="scope" type="text" value="{{ settings.get('scope') or default_scope }}"/>
+
+      <div class="row" style="margin-top:0.75rem;">
+        <button type="submit">Save API settings</button>
+        {% if logged_in %}
+        <span class="hint">Logged in ✓</span>
+        {% else %}
+        <a class="btn" href="/auth/login">Log in with TIDAL</a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+
+  <h2>Rotation job</h2>
+  {% if not playlists %}
+  <p class="hint" style="margin-bottom:0.75rem;">No playlists loaded yet — <strong>log in</strong> and open
+    <a href="/playlists/refresh">Refresh playlist list</a>, then reload this page.</p>
+  {% endif %}
+  <div class="card">
+    <form method="post" action="/job/save">
+      <label for="source_kind">Source pool</label>
+      <select id="source_kind" name="source_kind" onchange="sourceKindChanged()">
+        <option value="playlist" {% if job.get('source_kind', 'playlist') == 'playlist' %}selected{% endif %}>Playlist (pick one below)</option>
+        <option value="collection" {% if job.get('source_kind') == 'collection' %}selected{% endif %}>My Collection (saved tracks)</option>
+      </select>
+      <p class="hint">Source = where random tracks are <em>drawn from</em>. Targets = playlists that get <em>replaced</em> each run.</p>
+
+      <div id="source_playlist_block">
+        <label for="source_playlist_id">Source playlist</label>
+        <select id="source_playlist_id" name="source_playlist_id">
+          <option value="">— Select a playlist —</option>
+          {% for p in playlists %}
+          <option value="{{ p.id }}" {% if job.get('source_playlist_id') == p.id %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
+          {% endfor %}
+        </select>
+        <label for="source_playlist_text" style="margin-top:0.75rem;">Or paste playlist URL / UUID</label>
+        <input id="source_playlist_text" name="source_playlist_text" type="text" value=""
+          placeholder="If the list above is empty or you use a link not shown"/>
+        <p class="hint">Same playlist list as your TIDAL account; <a href="/playlists/refresh">refresh</a> after login.</p>
+      </div>
+
+      <div id="source_collection_note" style="display:none;">
+        <p class="hint">Tracks will be pulled from your <strong>My Collection</strong> (favorited tracks). Requires <code>collection.read</code> in scope.</p>
+      </div>
+
+      <label for="target_ids" style="margin-top:1rem;">Target playlists (destinations)</label>
+      <p class="hint">Ctrl/Cmd+click to select several. Only playlists — tracks are written here.</p>
+      <select id="target_ids" name="target_ids" multiple size="8">
+        {% set selected = job.get('target_playlist_ids') or ([job.get('target_playlist_id')] if job.get('target_playlist_id') else []) %}
+        {% for p in playlists %}
+        <option value="{{ p.id }}" {% if p.id in selected %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
+        {% endfor %}
+      </select>
+      <p class="hint">Load playlists after login: <a href="/playlists/refresh">Refresh playlist list</a></p>
+
+      <script>
+        function sourceKindChanged() {
+          var sk = document.getElementById('source_kind').value;
+          var pb = document.getElementById('source_playlist_block');
+          var cn = document.getElementById('source_collection_note');
+          if (sk === 'collection') {
+            pb.style.display = 'none';
+            cn.style.display = 'block';
+            var sel = document.getElementById('source_playlist_id');
+            if (sel) sel.value = '';
+            var tx = document.getElementById('source_playlist_text');
+            if (tx) tx.value = '';
+          } else {
+            pb.style.display = 'block';
+            cn.style.display = 'none';
+          }
+        }
+        document.addEventListener('DOMContentLoaded', sourceKindChanged);
+      </script>
+
+      <div class="row">
+        <div style="flex:1; min-width:120px;">
+          <label for="track_count">Track count</label>
+          <input id="track_count" name="track_count" type="number" min="1" max="10000" value="{{ job.get('track_count', 100) }}"/>
+        </div>
+        <div style="flex:1; min-width:120px;">
+          <label for="interval_hours">Interval (hours)</label>
+          <input id="interval_hours" name="interval_hours" type="number" min="1" max="8760" value="{{ job.get('interval_hours', 48) }}"/>
+        </div>
+      </div>
+
+      <div class="row">
+        <label><input type="checkbox" name="exclude_recent_runs_enabled" {% if job.get('exclude_recent_runs_enabled', True) %}checked{% endif %}/> Exclude tracks from last</label>
+        <input type="number" name="exclude_recent_runs" min="1" max="500" style="width:5rem;" value="{{ job.get('exclude_recent_runs', job.get('cooldown_cycles', 5)) }}"/>
+        <span class="hint">successful runs</span>
+      </div>
+
+      <div class="row">
+        <label><input type="checkbox" name="auto_refresh" {% if job.get('auto_refresh') %}checked{% endif %}/> Auto-run on schedule (while web app process is up)</label>
+      </div>
+
+      <div class="row" style="margin-top:0.75rem;">
+        <button type="submit">Save job</button>
+      </div>
+    </form>
+    <form method="post" action="/job/run" style="margin-top:0.75rem;">
+      <button type="submit">Run now</button>
+    </form>
+  </div>
+
+  <h2>Log</h2>
+  <pre class="log">{% for line in log_lines %}{{ line }}
+{% endfor %}</pre>
+  <p class="hint"><a href="/">Reload</a> to refresh the log display.</p>
+</body>
+</html>
