@@ -172,10 +172,11 @@ def create_app() -> FastAPI:
                 playlists = tl.get_my_playlists()
             except Exception as exc:
                 list_logger().log(f"Playlist load failed: {exc}")
+        # Starlette 0.38+: TemplateResponse(request, name, context) — not (name, context).
         return templates.TemplateResponse(
+            request,
             "index.html",
             {
-                "request": request,
                 "settings": settings,
                 "job": job,
                 "playlists": playlists,
