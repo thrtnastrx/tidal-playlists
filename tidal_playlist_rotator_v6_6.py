@@ -204,7 +204,16 @@ class DB:
         ).fetchone()
         if not row:
             return default
-        return json.loads(row["value"])
+        raw = row["value"]
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            # Corrupt row (manual edit, partial write, or crash) — avoid crashing the whole app.
+            print(
+                f"[{APP_NAME}] Ignoring corrupt app_config JSON for key={key!r} (len={len(raw) if raw else 0}).",
+                file=sys.stderr,
+            )
+            return default
 
     def save_run(
         self,
@@ -1010,34 +1019,78 @@ class TidalClient:
             retries_used = 0
         return all_tracks
 
+    def _current_user_id(self) -> Optional[str]:
+        """TIDAL user id from /users/me (for filter[owners.id] when literal 'me' is empty)."""
+        try:
+            data = self._get(self.ENDPOINTS["me"], params={})
+            d = data.get("data")
+            if isinstance(d, dict) and d.get("id"):
+                uid = str(d["id"]).strip()
+                if uid:
+                    self.logger.log(f"/users/me resolved user id for collection lookup: {uid!r}")
+                    return uid
+        except Exception as exc:
+            self.logger.log(f"/users/me failed (needed for some collection lookups): {exc}")
+        return None
+
+    def _oauth_scope_hint_for_collection(self) -> str:
+        tok = self.token_data()
+        scope = tok.get("scope")
+        if scope is None or scope == "":
+            return (
+                "Your OAuth token has no `scope` field. Save API settings (Scope must include "
+                "collection.read) and use Log in with TIDAL again."
+            )
+        scope_s = str(scope)
+        scope_parts = scope_s.replace(",", " ").split()
+        if "collection.read" in scope_parts:
+            return f"Granted scopes include collection.read ({scope_s!r}); if lookups still fail, check developer.tidal.com API product and try again later."
+        return (
+            f"Granted OAuth scopes: {scope_s!r}. "
+            "My Collection needs collection.read — add it to the Scope field, Save API settings, "
+            "then Log in with TIDAL again (a token refresh alone may not add new scopes)."
+        )
+
     def _resolve_user_collection_tracks_resource_id(self) -> str:
         """Return the userCollectionTracks (or deprecated userCollections) id for the current user."""
+        uid = self._current_user_id()
+        owner_filters: List[str] = ["me"]
+        if uid:
+            owner_filters.append(uid)
+
+        def try_path(path: str, label: str) -> Optional[str]:
+            for owner in owner_filters:
+                for bp in (
+                    {"filter[owners.id]": owner, "countryCode": "US"},
+                    {"filter[owners.id]": owner},
+                ):
+                    try:
+                        data = self._get(path, params=bp)
+                        rows = data.get("data") or []
+                        if rows and isinstance(rows[0], dict) and rows[0].get("id"):
+                            rid = str(rows[0]["id"]).strip()
+                            self.logger.log(f"Resolved {label} id via {path} ({bp}): {rid}")
+                            return rid
+                        self.logger.log(f"{path} returned no rows ({bp}).")
+                    except Exception as exc:
+                        self.logger.log(f"{path} list failed ({bp}): {exc}")
+            return None
+
         catalog = self.ENDPOINTS["user_collection_tracks_catalog"]
-        for bp in ({"filter[owners.id]": "me", "countryCode": "US"}, {"filter[owners.id]": "me"}):
-            try:
-                data = self._get(catalog, params=bp)
-                rows = data.get("data") or []
-                if rows and rows[0].get("id"):
-                    rid = str(rows[0]["id"]).strip()
-                    self.logger.log(f"Resolved My Collection resource id via {catalog} ({bp}): {rid}")
-                    return rid
-            except Exception as exc:
-                self.logger.log(f"{catalog} list failed ({bp}): {exc}")
+        rid = try_path(catalog, "My Collection (userCollectionTracks)")
+        if rid:
+            return rid
 
         root = self.ENDPOINTS["user_collections_root"]
-        for bp in ({"filter[owners.id]": "me", "countryCode": "US"}, {"filter[owners.id]": "me"}):
-            try:
-                data = self._get(root, params=bp)
-                rows = data.get("data") or []
-                if rows and rows[0].get("id"):
-                    rid = str(rows[0]["id"]).strip()
-                    self.logger.log(f"Resolved collection id via deprecated {root}: {rid}")
-                    return rid
-            except Exception as exc:
-                self.logger.log(f"{root} list failed ({bp}): {exc}")
+        rid = try_path(root, "collection (deprecated userCollections)")
+        if rid:
+            return rid
 
+        hint = self._oauth_scope_hint_for_collection()
         raise RuntimeError(
-            "Could not resolve My Collection id. Enable collection.read, re-login, and try again."
+            "Could not resolve My Collection id. "
+            + hint
+            + " Also confirm collection.read is enabled for your app at developer.tidal.com."
         )
 
     def get_my_collection_tracks(self) -> List[dict]:

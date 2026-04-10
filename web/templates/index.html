@@ -91,7 +91,7 @@
         <select id="source_playlist_id" name="source_playlist_id">
           <option value="">— Select a playlist —</option>
           {% for p in playlists %}
-          <option value="{{ p.id }}" {% if job.get('source_playlist_id') == p.id %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
+          <option value="{{ p.id }}" {% if p.id == source_playlist_id_saved %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
           {% endfor %}
         </select>
         <label for="source_playlist_text" style="margin-top:0.75rem;">Or paste playlist URL / UUID</label>
@@ -107,9 +107,8 @@
       <label for="target_ids" style="margin-top:1rem;">Target playlists (destinations)</label>
       <p class="hint">Ctrl/Cmd+click to select several. Only playlists — tracks are written here.</p>
       <select id="target_ids" name="target_ids" multiple size="8">
-        {% set selected = job.get('target_playlist_ids') or ([job.get('target_playlist_id')] if job.get('target_playlist_id') else []) %}
         {% for p in playlists %}
-        <option value="{{ p.id }}" {% if p.id in selected %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
+        <option value="{{ p.id }}" {% if p.id in target_selected_ids %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
         {% endfor %}
       </select>
       <p class="hint">Load playlists after login: <a href="/playlists/refresh">Refresh playlist list</a></p>

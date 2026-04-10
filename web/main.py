@@ -87,6 +87,23 @@ def _safe_access_token(tl: tidal.TidalClient) -> Optional[str]:
         return None
 
 
+def _normalize_playlist_id_list(val: Any) -> list[str]:
+    """
+    Job JSON may store target_playlist_ids as a list, a single string, or rarely a
+    non-list scalar — Jinja `p.id in selected` raises TypeError if `selected` is not a list.
+    """
+    if val is None:
+        return []
+    if isinstance(val, bool):
+        return []
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if x is not None and str(x).strip()]
+    if isinstance(val, (str, int, float)):
+        s = str(val).strip()
+        return [s] if s else []
+    return []
+
+
 def _run_job_now() -> tuple[bool, str]:
     job = db().get_config("rotation_job", {})
     t = get_tidal()
@@ -172,6 +189,11 @@ def create_app() -> FastAPI:
                 playlists = tl.get_my_playlists()
             except Exception as exc:
                 list_logger().log(f"Playlist load failed: {exc}")
+        raw_targets = job.get("target_playlist_ids")
+        if not raw_targets and job.get("target_playlist_id"):
+            raw_targets = [job.get("target_playlist_id")]
+        target_selected_ids = _normalize_playlist_id_list(raw_targets)
+        source_playlist_id_saved = str(job.get("source_playlist_id") or "").strip()
         # Starlette 0.38+: TemplateResponse(request, name, context) — not (name, context).
         return templates.TemplateResponse(
             request,
@@ -180,6 +202,8 @@ def create_app() -> FastAPI:
                 "settings": settings,
                 "job": job,
                 "playlists": playlists,
+                "target_selected_ids": target_selected_ids,
+                "source_playlist_id_saved": source_playlist_id_saved,
                 "log_lines": list_logger().lines[-80:],
                 "default_redirect": os.environ.get("TIDAL_DEFAULT_REDIRECT_URI", "").strip()
                 or tidal.DEFAULT_REDIRECT_URI,
