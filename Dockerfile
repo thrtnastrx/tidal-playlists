@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxcb-util1 \
     xvfb \
     xauth \
+    x11vnc \
     libglib2.0-0 \
     libsm6 \
     libice6 \

@@ -1,7 +1,7 @@
 # TIDAL Playlist Rotator — Docker Compose
 #
-# Default: headless-friendly — starts Xvfb inside the container (USE_XVFB=1) so Qt
-# does not need a host monitor. OAuth still uses port 8765 on the host.
+# Default: headless-friendly — Xvfb + x11vnc so you can open the Qt GUI with a VNC
+# client at <host>:5900 (no password unless you set VNC_PASSWORD). OAuth uses 8765.
 #
 # Run (foreground):
 #   docker compose up --build
@@ -28,8 +28,12 @@ services:
     restart: unless-stopped
     ports:
       - "8765:8765"
+      - "5900:5900"
     environment:
       USE_XVFB: ${USE_XVFB:-1}
+      VNC_ENABLED: ${VNC_ENABLED:-1}
+      # Optional: set in shell or .env — avoids -nopw on untrusted networks
+      # VNC_PASSWORD: "your-secret"
       # DISPLAY is set by docker-entrypoint.sh when USE_XVFB=1 (Xvfb :99).
       # Optional defaults when settings were never saved in the volume:
       # TIDAL_DEFAULT_REDIRECT_URI: http://172.16.20.208:8765/callback

@@ -7,6 +7,7 @@ services:
   tidal-playlist-rotator:
     environment:
       USE_XVFB: "0"
+      VNC_ENABLED: "0"
       DISPLAY: ${DISPLAY:-:0}
     volumes:
       - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
