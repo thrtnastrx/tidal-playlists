@@ -976,11 +976,19 @@ class TidalClient:
         qd = urllib.parse.parse_qs(parsed.query)
         return {k: v[0] if len(v) == 1 else v for k, v in qd.items()}
 
-    def _paginate_relationship_items(self, path: str, label: str = "items") -> List[dict]:
+    def _paginate_relationship_items(
+        self,
+        path: str,
+        label: str = "items",
+        initial_params: Optional[dict] = None,
+    ) -> List[dict]:
         """GET JSON:API relationship pages (playlist items, user collection items, …)."""
         all_tracks: List[dict] = []
         page = 1
-        params: Optional[dict] = {"include": "item", "page[size]": 20}
+        if initial_params is not None:
+            params: Optional[dict] = dict(initial_params)
+        else:
+            params = {"include": "item", "page[size]": 20}
         retries_used = 0
         max_429_retries = 6
         while True:
@@ -1018,7 +1026,13 @@ class TidalClient:
             next_params = self._next_params_from_links(data.get("links"))
             if not next_params:
                 break
-            params = next_params
+            # Preserve static query keys (e.g. countryCode) if the next href omits them.
+            if initial_params:
+                merged = dict(initial_params)
+                merged.update(next_params)
+                params = merged
+            else:
+                params = next_params
             page += 1
             retries_used = 0
         return all_tracks
@@ -1073,13 +1087,65 @@ class TidalClient:
         except Exception:
             return {}
 
-    def _resolve_user_collection_tracks_resource_id(self) -> str:
+    def _user_resource_id_from_playlists(self) -> Optional[str]:
+        """
+        TIDAL user id from a user-owned playlist (filter[owners.id]=me). Does not require user.read.
+        Used as filter[id] for GET /userCollectionTracks (required) and for legacy userCollections paths.
+        """
+        path = self.ENDPOINTS["catalog_playlists"]
+        for label, params in (
+            (
+                "include=owners",
+                {
+                    "filter[owners.id]": "me",
+                    "countryCode": "US",
+                    "page[size]": 1,
+                    "include": "owners",
+                },
+            ),
+            (
+                "minimal",
+                {"filter[owners.id]": "me", "countryCode": "US", "page[size]": 1},
+            ),
+        ):
+            try:
+                data = self._get(path, params=params)
+                rows = data.get("data") or []
+                if not rows or not isinstance(rows[0], dict):
+                    continue
+                row0 = rows[0]
+                owners_rel = (row0.get("relationships") or {}).get("owners") or {}
+                odata = owners_rel.get("data")
+                refs: List[dict] = []
+                if isinstance(odata, list):
+                    refs = [x for x in odata if isinstance(x, dict)]
+                elif isinstance(odata, dict):
+                    refs = [odata]
+                for ref in refs:
+                    if str(ref.get("type", "")).lower() in ("users", "user") and ref.get("id"):
+                        uid = str(ref["id"]).strip()
+                        self.logger.log(f"User id from playlist owners ({label}): {uid!r}")
+                        return uid
+                for inc_item in data.get("included") or []:
+                    if (
+                        isinstance(inc_item, dict)
+                        and str(inc_item.get("type", "")).lower() in ("users", "user")
+                        and inc_item.get("id")
+                    ):
+                        uid = str(inc_item["id"]).strip()
+                        self.logger.log(f"User id from playlists included[] ({label}): {uid!r}")
+                        return uid
+            except Exception as exc:
+                self.logger.log(f"_user_resource_id_from_playlists ({label}): {exc}")
+        return None
+
+    def _resolve_user_collection_tracks_resource_id(self, owner_uid: Optional[str] = None) -> str:
         """
         Return the userCollectionTracks resource id for the current user.
 
-        Live TIDAL often requires ``countryCode`` on catalog GETs (like /playlists). Bare GET can 400.
-        If still unknown, GET /users/me (needs **user.read**) may embed a userCollectionTracks link;
-        otherwise try ``filter[id]`` from that document or the access token JWT.
+        Live API returns 400 unless ``filter[id]`` is set (MISSING_REQUIRED_PARAMETER). We derive the id
+        from the authenticated user's playlist owner ref (same as ``me``), then GET the catalog with
+        ``filter[id]`` + ``countryCode``. Optionally /users/me + user.read can still help.
         """
         catalog = self.ENDPOINTS["user_collection_tracks_catalog"]
 
@@ -1097,38 +1163,33 @@ class TidalClient:
                 data = self._get(catalog, params=params)
                 rid = first_id_from_data(data)
                 if rid:
-                    self.logger.log(f"Resolved My Collection id via GET {catalog} ({label}): {rid}")
+                    self.logger.log(f"Resolved userCollectionTracks id via GET {catalog} ({label}): {rid}")
                     return rid
                 self.logger.log(f"GET {catalog} ({label}) returned empty data array.")
             except Exception as exc:
                 self.logger.log(f"GET {catalog} ({label}) failed: {exc}")
             return None
 
-        # 1) Catalog list: countryCode + include (matches how /playlists is called in practice).
-        for label, params in (
-            ("countryCode=US", {"countryCode": "US"}),
-            ("countryCode=US, include=owners", {"countryCode": "US", "include": "owners"}),
-            ("countryCode=US, include=items", {"countryCode": "US", "include": "items"}),
-            ("no query params", None),
-            ("include=owners", {"include": "owners"}),
-        ):
-            rid = try_catalog(label, params)
-            if rid:
-                return rid
+        uid = owner_uid if owner_uid is not None else self._user_resource_id_from_playlists()
+        if uid:
+            for label, extra in (
+                ("filter[id]=user id + countryCode", {"filter[id]": uid, "countryCode": "US"}),
+                ("filter[id]=user id only", {"filter[id]": uid}),
+            ):
+                rid = try_catalog(label, extra)
+                if rid:
+                    return rid
 
-        # 2) GET /users/me — OpenAPI requires user.read (+ r_usr in spec). Response may link userCollectionTracks.
         try:
             user_doc = self._get(self.ENDPOINTS["me"], params={})
             uct = self._json_find_resource_id(user_doc, "userCollectionTracks")
             if uct:
-                self.logger.log(f"Resolved userCollectionTracks id from /users/me document: {uct}")
+                self.logger.log(f"Resolved userCollectionTracks id from /users/me: {uct}")
                 return uct
         except Exception as exc:
             self.logger.log(f"/users/me (for My Collection id): {exc}")
 
-        # 3) filter[id]=… from JWT payload keys (if TIDAL embeds a collection id).
         jwt_pl = self._access_token_jwt_payload()
-        candidates: List[str] = []
         for k in (
             "userCollectionTracksId",
             "uct_id",
@@ -1137,21 +1198,20 @@ class TidalClient:
         ):
             v = jwt_pl.get(k)
             if v:
-                candidates.append(str(v).strip())
-        for c in candidates:
-            rid = try_catalog(f"filter[id]={c!r}", {"filter[id]": c, "countryCode": "US"})
-            if rid:
-                return rid
-            rid = try_catalog(f"filter[id]={c!r} (no country)", {"filter[id]": c})
-            if rid:
-                return rid
+                c = str(v).strip()
+                rid = try_catalog(f"JWT {k}", {"filter[id]": c, "countryCode": "US"})
+                if rid:
+                    return rid
+                rid = try_catalog(f"JWT {k} (no country)", {"filter[id]": c})
+                if rid:
+                    return rid
 
         hint = self._oauth_scope_hint_for_collection()
         raise RuntimeError(
-            "Could not resolve My Collection (userCollectionTracks) id. "
+            "Could not resolve userCollectionTracks id. "
             + hint
-            + " Add user.read to developer.tidal.com and the Scope field, Save, Log out, Log in again. "
-            "TIDAL often requires countryCode on GET /userCollectionTracks; see error bodies in the log above."
+            + " TIDAL requires filter[id] on GET /userCollectionTracks; we use your user id from a "
+            "user-owned playlist. If you have no playlists, create one or add user.read and re-login."
         )
 
     def get_my_collection_tracks(self) -> List[dict]:
@@ -1159,15 +1219,47 @@ class TidalClient:
         Tracks from the user's My Collection (favorited/saved tracks).
         Requires collection.read (and re-login after enabling it in the developer portal).
         """
-        uct_id = self._resolve_user_collection_tracks_resource_id()
+        uid = self._user_resource_id_from_playlists()
+        if uid:
+            dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uid)
+            try:
+                tracks = self._paginate_relationship_items(
+                    dep_path,
+                    label="collection (userCollections)",
+                    initial_params={
+                        "countryCode": "US",
+                        "locale": "en-US",
+                        "include": "tracks",
+                        "page[size]": 50,
+                    },
+                )
+                if tracks:
+                    return tracks
+            except Exception as exc:
+                self.logger.log(f"GET {dep_path} (legacy userCollections): {exc}")
+
+        uct_id = self._resolve_user_collection_tracks_resource_id(owner_uid=uid)
         items_path = self.ENDPOINTS["user_collection_tracks_items"].format(id=uct_id)
-        tracks = self._paginate_relationship_items(items_path, label="collection")
+        tracks = self._paginate_relationship_items(
+            items_path,
+            label="collection",
+            initial_params={"include": "item", "page[size]": 20, "countryCode": "US"},
+        )
         if tracks:
             return tracks
 
         dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uct_id)
         self.logger.log(f"Trying deprecated path for collection tracks: {dep_path}")
-        tracks = self._paginate_relationship_items(dep_path, label="collection (deprecated)")
+        tracks = self._paginate_relationship_items(
+            dep_path,
+            label="collection (deprecated)",
+            initial_params={
+                "countryCode": "US",
+                "locale": "en-US",
+                "include": "tracks",
+                "page[size]": 50,
+            },
+        )
         if tracks:
             return tracks
 
