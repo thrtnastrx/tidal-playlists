@@ -9,6 +9,7 @@ Set WEB_SECRET_KEY (32+ chars) for session cookies in production.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import urllib.parse
@@ -77,6 +78,15 @@ def get_engine() -> tidal.PlaylistEngine:
     return _engine
 
 
+def _safe_access_token(tl: tidal.TidalClient) -> Optional[str]:
+    """access_token() may refresh and raise — avoid 500 on the home page."""
+    try:
+        return tl.access_token()
+    except Exception as exc:
+        list_logger().log(f"OAuth token check failed: {exc}")
+        return None
+
+
 def _run_job_now() -> tuple[bool, str]:
     job = db().get_config("rotation_job", {})
     t = get_tidal()
@@ -124,8 +134,6 @@ def _scheduler_loop() -> None:
 
 
 def create_app() -> FastAPI:
-    import os
-
     secret = os.environ.get("WEB_SECRET_KEY", "").strip()
     if len(secret) < 16:
         secret = "dev-insecure-change-WEB_SECRET_KEY-in-production-min-32-chars!!"
@@ -145,8 +153,12 @@ def create_app() -> FastAPI:
     async def index(request: Request) -> Any:
         tl = get_tidal()
         tl.load_settings()
-        job = db().get_config("rotation_job", {})
-        settings = db().get_config("tidal_settings", {})
+        job = db().get_config("rotation_job", {}) or {}
+        settings = db().get_config("tidal_settings", {}) or {}
+        if not isinstance(job, dict):
+            job = {}
+        if not isinstance(settings, dict):
+            settings = {}
         playlists: list[tidal.Playlist] = []
         err = request.query_params.get("err")
         if err:
@@ -154,7 +166,8 @@ def create_app() -> FastAPI:
         ok = request.query_params.get("ok")
         if ok:
             ok = urllib.parse.unquote(ok)
-        if tl.access_token():
+        token = _safe_access_token(tl)
+        if token:
             try:
                 playlists = tl.get_my_playlists()
             except Exception as exc:
@@ -170,7 +183,7 @@ def create_app() -> FastAPI:
                 "default_redirect": os.environ.get("TIDAL_DEFAULT_REDIRECT_URI", "").strip()
                 or tidal.DEFAULT_REDIRECT_URI,
                 "default_scope": os.environ.get("TIDAL_DEFAULT_SCOPE", "").strip() or tidal.DEFAULT_SCOPE,
-                "logged_in": bool(tl.access_token()),
+                "logged_in": bool(token),
                 "err": err,
                 "ok": ok,
             },
