@@ -256,6 +256,18 @@ def create_app() -> FastAPI:
         request.session.pop("pkce_verifier", None)
         return RedirectResponse("/?ok=logged_in", 303)
 
+    @app.get("/auth/logout")
+    async def auth_logout() -> RedirectResponse:
+        """Clear stored tokens so the next login requests scopes from the Scope field (needed after adding collection.read)."""
+        db().set_config("oauth_token", {})
+        global _tidal
+        _tidal = None
+        list_logger().log("Logged out (OAuth token cleared). Log in again to pick up scope changes.")
+        return RedirectResponse(
+            "/?ok=" + urllib.parse.quote("Logged out. Log in again so TIDAL can grant collection.read."),
+            303,
+        )
+
     @app.post("/job/save")
     async def job_save(request: Request) -> RedirectResponse:
         form = await request.form()

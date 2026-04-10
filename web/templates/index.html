@@ -60,11 +60,15 @@
 
       <label for="scope">Scope</label>
       <input id="scope" name="scope" type="text" value="{{ settings.get('scope') or default_scope }}"/>
+      <p class="hint">Use the same scope names as in developer.tidal.com. <strong>My Collection</strong> needs
+        <code>collection.read</code> on this line; after changing scopes, <strong>Save</strong>, then
+        <a href="/auth/logout">Log out</a> and <strong>Log in</strong> again (refresh alone may not add new scopes).</p>
 
       <div class="row" style="margin-top:0.75rem;">
         <button type="submit">Save API settings</button>
         {% if logged_in %}
         <span class="hint">Logged in ✓</span>
+        <a class="btn secondary" href="/auth/logout">Log out</a>
         {% else %}
         <a class="btn" href="/auth/login">Log in with TIDAL</a>
         {% endif %}
