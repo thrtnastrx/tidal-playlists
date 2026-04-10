@@ -50,6 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libfontconfig1 \
     libfreetype6 \
     libdbus-1-3 \
+    gosu \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -64,6 +65,6 @@ COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN useradd --create-home --uid 1000 appuser \
     && chown -R appuser:appuser /app \
     && chmod +x /docker-entrypoint.sh
-USER appuser
 
+# Entrypoint starts as root to chown the named volume (otherwise SQLite cannot create app.db).
 ENTRYPOINT ["/docker-entrypoint.sh"]

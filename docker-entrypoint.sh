@@ -1,6 +1,13 @@
 #!/bin/sh
 set -e
 
+# Named volumes are often root-owned; app runs as appuser and needs write access for SQLite.
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p /home/appuser/.tidal_playlist_rotator
+  chown -R appuser:appuser /home/appuser/.tidal_playlist_rotator
+  exec gosu appuser "$0" "$@"
+fi
+
 # Headless: Xvfb :99 + optional x11vnc on 5900 so you can use a VNC client to see the Qt GUI.
 # Set USE_XVFB=0 and use docker-compose.host-x11.yml to use the host's real X11 instead.
 if [ "${USE_XVFB:-1}" = "1" ] || [ "${USE_XVFB:-}" = "true" ]; then
