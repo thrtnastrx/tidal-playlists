@@ -545,8 +545,28 @@ class TidalClient:
             "Register this exact redirect URI for your app at developer.tidal.com (including path /callback)."
         )
         auth_url = f"{self.AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
-        self.logger.log("Opening browser for TIDAL OAuth login.")
-        webbrowser.open(auth_url)
+        self.logger.log(
+            "OAuth: open this URL in a web browser (on your PC/phone — not inside the container). "
+            "The URL is also copied to the clipboard; paste into Chrome/Edge/Firefox/Safari.\n\n"
+            + auth_url
+        )
+        QApplication.clipboard().setText(auth_url)
+        self.logger.log("OAuth: authorize URL copied to clipboard.")
+        opened = webbrowser.open(auth_url)
+        if not opened:
+            self.logger.log("OAuth: webbrowser.open returned False (no browser in container is normal).")
+        # Non-blocking hint for Docker/VNC where no browser exists.
+        QTimer.singleShot(
+            150,
+            lambda: QMessageBox.information(
+                None,
+                "TIDAL login",
+                "If no browser window appeared: that is normal in Docker/VNC.\n\n"
+                "Use the long URL in the log below, or paste from the clipboard (Ctrl+V) "
+                "into a browser on another device.\n\n"
+                "After you sign in, TIDAL redirects to your registered callback (port 8765).",
+            ),
+        )
 
         timeout = time.time() + 180
         while time.time() < timeout and not server.code and not server.error:
