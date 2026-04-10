@@ -109,7 +109,7 @@
       </div>
 
       <label for="target_ids" style="margin-top:1rem;">Target playlists (destinations)</label>
-      <p class="hint">Ctrl/Cmd+click to select several. Only playlists — tracks are written here.</p>
+      <p class="hint">Ctrl/Cmd+click to select several. Each target gets its <em>own</em> random pick for this run (not the same list copied to all).</p>
       <select id="target_ids" name="target_ids" multiple size="8">
         {% for p in playlists %}
         <option value="{{ p.id }}" {% if p.id in target_selected_ids %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
