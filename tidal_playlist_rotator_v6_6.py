@@ -449,12 +449,10 @@ class TidalClient:
         "catalog_playlists": "/playlists",
         "playlist_items": "/playlists/{playlist_id}/relationships/items",
         "playlist_items_alt": "/playlists/{playlist_id}/items",
-        "me": "/users/me",
         "create_playlist": "/playlists",
         # My Collection (favorited tracks) — prefer userCollectionTracks; userCollections is deprecated in OpenAPI.
         "user_collection_tracks_catalog": "/userCollectionTracks",
         "user_collection_tracks_items": "/userCollectionTracks/{id}/relationships/items",
-        "user_collections_root": "/userCollections",
         "user_collections_tracks": "/userCollections/{id}/relationships/tracks",
     }
 
@@ -1019,20 +1017,6 @@ class TidalClient:
             retries_used = 0
         return all_tracks
 
-    def _current_user_id(self) -> Optional[str]:
-        """TIDAL user id from /users/me (for filter[owners.id] when literal 'me' is empty)."""
-        try:
-            data = self._get(self.ENDPOINTS["me"], params={})
-            d = data.get("data")
-            if isinstance(d, dict) and d.get("id"):
-                uid = str(d["id"]).strip()
-                if uid:
-                    self.logger.log(f"/users/me resolved user id for collection lookup: {uid!r}")
-                    return uid
-        except Exception as exc:
-            self.logger.log(f"/users/me failed (needed for some collection lookups): {exc}")
-        return None
-
     def _oauth_scope_hint_for_collection(self) -> str:
         tok = self.token_data()
         scope = tok.get("scope")
@@ -1052,45 +1036,45 @@ class TidalClient:
         )
 
     def _resolve_user_collection_tracks_resource_id(self) -> str:
-        """Return the userCollectionTracks (or deprecated userCollections) id for the current user."""
-        uid = self._current_user_id()
-        owner_filters: List[str] = ["me"]
-        if uid:
-            owner_filters.append(uid)
+        """
+        Return the userCollectionTracks resource id for the current user.
 
-        def try_path(path: str, label: str) -> Optional[str]:
-            for owner in owner_filters:
-                for bp in (
-                    {"filter[owners.id]": owner, "countryCode": "US"},
-                    {"filter[owners.id]": owner},
-                ):
-                    try:
-                        data = self._get(path, params=bp)
-                        rows = data.get("data") or []
-                        if rows and isinstance(rows[0], dict) and rows[0].get("id"):
-                            rid = str(rows[0]["id"]).strip()
-                            self.logger.log(f"Resolved {label} id via {path} ({bp}): {rid}")
-                            return rid
-                        self.logger.log(f"{path} returned no rows ({bp}).")
-                    except Exception as exc:
-                        self.logger.log(f"{path} list failed ({bp}): {exc}")
+        TIDAL OpenAPI v2: GET /userCollectionTracks supports ``include`` and ``filter[id]`` only.
+        Using ``filter[owners.id]`` (playlist-style) returns 400. For the authenticated user,
+        GET with **no query params** is valid ("or without if applicable" in the spec).
+        """
+        catalog = self.ENDPOINTS["user_collection_tracks_catalog"]
+
+        def first_id_from_data(data: dict) -> Optional[str]:
+            rows = data.get("data") or []
+            if not isinstance(rows, list):
+                return None
+            for row in rows:
+                if isinstance(row, dict) and row.get("id"):
+                    return str(row["id"]).strip()
             return None
 
-        catalog = self.ENDPOINTS["user_collection_tracks_catalog"]
-        rid = try_path(catalog, "My Collection (userCollectionTracks)")
-        if rid:
-            return rid
-
-        root = self.ENDPOINTS["user_collections_root"]
-        rid = try_path(root, "collection (deprecated userCollections)")
-        if rid:
-            return rid
+        # 1) OpenAPI: unfiltered GET or include=owners (do not use filter[owners.id] — TIDAL returns 400).
+        for label, params in (
+            ("no query params", None),
+            ("include=owners", {"include": "owners"}),
+        ):
+            try:
+                data = self._get(catalog, params=params)
+                rid = first_id_from_data(data)
+                if rid:
+                    self.logger.log(f"Resolved My Collection resource id via GET {catalog} ({label}): {rid}")
+                    return rid
+                self.logger.log(f"GET {catalog} ({label}) returned empty data array.")
+            except Exception as exc:
+                self.logger.log(f"GET {catalog} ({label}) failed: {exc}")
 
         hint = self._oauth_scope_hint_for_collection()
         raise RuntimeError(
             "Could not resolve My Collection id. "
             + hint
-            + " Also confirm collection.read is enabled for your app at developer.tidal.com."
+            + " TIDAL GET /userCollectionTracks expects no filter or filter[id], not filter[owners.id]. "
+            + "Also confirm collection.read is enabled for your app at developer.tidal.com."
         )
 
     def get_my_collection_tracks(self) -> List[dict]:
