@@ -14,7 +14,8 @@ Status:
   after scope changes
 
 Notes:
-- Default scopes include collection.read / collection.write / playlists.read / playlists.write (portal names).
+- Default scopes include user.read + collection.* + playlists.* (portal names). user.read helps resolve
+  My Collection resource ids; some catalog calls also need countryCode (see _resolve_user_collection_tracks_resource_id).
 - OAuth redirect URI must match developer.tidal.com exactly (e.g. http://HOST:8765/callback on a server).
 """
 from __future__ import annotations
@@ -74,7 +75,7 @@ SETTINGS_PATH = APP_DIR / "settings.json"
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/callback"
 # Use the same scope *names* as in developer.tidal.com (not OpenAPI shorthand like r_usr/w_usr).
 DEFAULT_SCOPE = (
-    "collection.read collection.write playlists.read playlists.write"
+    "user.read collection.read collection.write playlists.read playlists.write"
 )
 # Stored in run_history when source is My Collection (favorited tracks), not a playlist UUID.
 SOURCE_COLLECTION_SENTINEL = "__my_collection_tracks__"
@@ -155,7 +156,8 @@ class DB:
     def __init__(self, path: Path):
         self.path = path
         APP_DIR.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
+        # Web UI + background scheduler thread both use this connection (FastAPI worker + daemon thread).
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._init_schema()
 
@@ -449,6 +451,7 @@ class TidalClient:
         "catalog_playlists": "/playlists",
         "playlist_items": "/playlists/{playlist_id}/relationships/items",
         "playlist_items_alt": "/playlists/{playlist_id}/items",
+        "me": "/users/me",
         "create_playlist": "/playlists",
         # My Collection (favorited tracks) — prefer userCollectionTracks; userCollections is deprecated in OpenAPI.
         "user_collection_tracks_catalog": "/userCollectionTracks",
@@ -739,6 +742,9 @@ class TidalClient:
     def _get(self, path: str, params: Optional[dict] = None) -> dict:
         url = f"{self.API_BASE}{path}"
         resp = self.session.get(url, headers=self._headers(), params=params, timeout=30)
+        if not resp.ok:
+            snippet = (resp.text or "")[:1200]
+            self.logger.log(f"GET {path} -> {resp.status_code}; body: {snippet}")
         resp.raise_for_status()
         return resp.json()
 
@@ -1035,13 +1041,45 @@ class TidalClient:
             "then Log in with TIDAL again (a token refresh alone may not add new scopes)."
         )
 
+    @staticmethod
+    def _json_find_resource_id(obj: Any, resource_type: str) -> Optional[str]:
+        """Find first JSON:API resource id where type matches (e.g. userCollectionTracks)."""
+        if isinstance(obj, dict):
+            if obj.get("type") == resource_type and obj.get("id"):
+                return str(obj["id"]).strip()
+            for v in obj.values():
+                r = TidalClient._json_find_resource_id(v, resource_type)
+                if r:
+                    return r
+        elif isinstance(obj, list):
+            for x in obj:
+                r = TidalClient._json_find_resource_id(x, resource_type)
+                if r:
+                    return r
+        return None
+
+    def _access_token_jwt_payload(self) -> dict:
+        """Decode JWT payload from access_token (no signature verify) for optional id hints."""
+        tok = self.access_token()
+        if not tok or "." not in tok:
+            return {}
+        parts = tok.split(".")
+        if len(parts) < 2:
+            return {}
+        try:
+            seg = parts[1]
+            pad = "=" * (-len(seg) % 4)
+            return json.loads(base64.urlsafe_b64decode(seg + pad))
+        except Exception:
+            return {}
+
     def _resolve_user_collection_tracks_resource_id(self) -> str:
         """
         Return the userCollectionTracks resource id for the current user.
 
-        TIDAL OpenAPI v2: GET /userCollectionTracks supports ``include`` and ``filter[id]`` only.
-        Using ``filter[owners.id]`` (playlist-style) returns 400. For the authenticated user,
-        GET with **no query params** is valid ("or without if applicable" in the spec).
+        Live TIDAL often requires ``countryCode`` on catalog GETs (like /playlists). Bare GET can 400.
+        If still unknown, GET /users/me (needs **user.read**) may embed a userCollectionTracks link;
+        otherwise try ``filter[id]`` from that document or the access token JWT.
         """
         catalog = self.ENDPOINTS["user_collection_tracks_catalog"]
 
@@ -1054,27 +1092,66 @@ class TidalClient:
                     return str(row["id"]).strip()
             return None
 
-        # 1) OpenAPI: unfiltered GET or include=owners (do not use filter[owners.id] — TIDAL returns 400).
-        for label, params in (
-            ("no query params", None),
-            ("include=owners", {"include": "owners"}),
-        ):
+        def try_catalog(label: str, params: Optional[dict]) -> Optional[str]:
             try:
                 data = self._get(catalog, params=params)
                 rid = first_id_from_data(data)
                 if rid:
-                    self.logger.log(f"Resolved My Collection resource id via GET {catalog} ({label}): {rid}")
+                    self.logger.log(f"Resolved My Collection id via GET {catalog} ({label}): {rid}")
                     return rid
                 self.logger.log(f"GET {catalog} ({label}) returned empty data array.")
             except Exception as exc:
                 self.logger.log(f"GET {catalog} ({label}) failed: {exc}")
+            return None
+
+        # 1) Catalog list: countryCode + include (matches how /playlists is called in practice).
+        for label, params in (
+            ("countryCode=US", {"countryCode": "US"}),
+            ("countryCode=US, include=owners", {"countryCode": "US", "include": "owners"}),
+            ("countryCode=US, include=items", {"countryCode": "US", "include": "items"}),
+            ("no query params", None),
+            ("include=owners", {"include": "owners"}),
+        ):
+            rid = try_catalog(label, params)
+            if rid:
+                return rid
+
+        # 2) GET /users/me — OpenAPI requires user.read (+ r_usr in spec). Response may link userCollectionTracks.
+        try:
+            user_doc = self._get(self.ENDPOINTS["me"], params={})
+            uct = self._json_find_resource_id(user_doc, "userCollectionTracks")
+            if uct:
+                self.logger.log(f"Resolved userCollectionTracks id from /users/me document: {uct}")
+                return uct
+        except Exception as exc:
+            self.logger.log(f"/users/me (for My Collection id): {exc}")
+
+        # 3) filter[id]=… from JWT payload keys (if TIDAL embeds a collection id).
+        jwt_pl = self._access_token_jwt_payload()
+        candidates: List[str] = []
+        for k in (
+            "userCollectionTracksId",
+            "uct_id",
+            "user_collection_tracks_id",
+            "collectionTracksId",
+        ):
+            v = jwt_pl.get(k)
+            if v:
+                candidates.append(str(v).strip())
+        for c in candidates:
+            rid = try_catalog(f"filter[id]={c!r}", {"filter[id]": c, "countryCode": "US"})
+            if rid:
+                return rid
+            rid = try_catalog(f"filter[id]={c!r} (no country)", {"filter[id]": c})
+            if rid:
+                return rid
 
         hint = self._oauth_scope_hint_for_collection()
         raise RuntimeError(
-            "Could not resolve My Collection id. "
+            "Could not resolve My Collection (userCollectionTracks) id. "
             + hint
-            + " TIDAL GET /userCollectionTracks expects no filter or filter[id], not filter[owners.id]. "
-            + "Also confirm collection.read is enabled for your app at developer.tidal.com."
+            + " Add user.read to developer.tidal.com and the Scope field, Save, Log out, Log in again. "
+            "TIDAL often requires countryCode on GET /userCollectionTracks; see error bodies in the log above."
         )
 
     def get_my_collection_tracks(self) -> List[dict]:
