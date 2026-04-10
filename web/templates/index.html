@@ -73,19 +73,39 @@
   </div>
 
   <h2>Rotation job</h2>
+  {% if not playlists %}
+  <p class="hint" style="margin-bottom:0.75rem;">No playlists loaded yet — <strong>log in</strong> and open
+    <a href="/playlists/refresh">Refresh playlist list</a>, then reload this page.</p>
+  {% endif %}
   <div class="card">
     <form method="post" action="/job/save">
-      <label for="source_kind">Source</label>
-      <select id="source_kind" name="source_kind">
-        <option value="playlist" {% if job.get('source_kind', 'playlist') == 'playlist' %}selected{% endif %}>Playlist</option>
+      <label for="source_kind">Source pool</label>
+      <select id="source_kind" name="source_kind" onchange="sourceKindChanged()">
+        <option value="playlist" {% if job.get('source_kind', 'playlist') == 'playlist' %}selected{% endif %}>Playlist (pick one below)</option>
         <option value="collection" {% if job.get('source_kind') == 'collection' %}selected{% endif %}>My Collection (saved tracks)</option>
       </select>
+      <p class="hint">Source = where random tracks are <em>drawn from</em>. Targets = playlists that get <em>replaced</em> each run.</p>
 
-      <label for="source_playlist_id">Source playlist URL or UUID (if source is Playlist)</label>
-      <input id="source_playlist_id" name="source_playlist_id" type="text"
-        value="{{ job.get('source_playlist_id', '') }}" placeholder="UUID or tidal.com playlist link"/>
+      <div id="source_playlist_block">
+        <label for="source_playlist_id">Source playlist</label>
+        <select id="source_playlist_id" name="source_playlist_id">
+          <option value="">— Select a playlist —</option>
+          {% for p in playlists %}
+          <option value="{{ p.id }}" {% if job.get('source_playlist_id') == p.id %}selected{% endif %}>{{ p.name }} ({{ p.track_count }} tracks)</option>
+          {% endfor %}
+        </select>
+        <label for="source_playlist_text" style="margin-top:0.75rem;">Or paste playlist URL / UUID</label>
+        <input id="source_playlist_text" name="source_playlist_text" type="text" value=""
+          placeholder="If the list above is empty or you use a link not shown"/>
+        <p class="hint">Same playlist list as your TIDAL account; <a href="/playlists/refresh">refresh</a> after login.</p>
+      </div>
 
-      <label for="target_ids">Target playlists (Ctrl/Cmd+click to select several)</label>
+      <div id="source_collection_note" style="display:none;">
+        <p class="hint">Tracks will be pulled from your <strong>My Collection</strong> (favorited tracks). Requires <code>collection.read</code> in scope.</p>
+      </div>
+
+      <label for="target_ids" style="margin-top:1rem;">Target playlists (destinations)</label>
+      <p class="hint">Ctrl/Cmd+click to select several. Only playlists — tracks are written here.</p>
       <select id="target_ids" name="target_ids" multiple size="8">
         {% set selected = job.get('target_playlist_ids') or ([job.get('target_playlist_id')] if job.get('target_playlist_id') else []) %}
         {% for p in playlists %}
@@ -93,6 +113,26 @@
         {% endfor %}
       </select>
       <p class="hint">Load playlists after login: <a href="/playlists/refresh">Refresh playlist list</a></p>
+
+      <script>
+        function sourceKindChanged() {
+          var sk = document.getElementById('source_kind').value;
+          var pb = document.getElementById('source_playlist_block');
+          var cn = document.getElementById('source_collection_note');
+          if (sk === 'collection') {
+            pb.style.display = 'none';
+            cn.style.display = 'block';
+            var sel = document.getElementById('source_playlist_id');
+            if (sel) sel.value = '';
+            var tx = document.getElementById('source_playlist_text');
+            if (tx) tx.value = '';
+          } else {
+            pb.style.display = 'block';
+            cn.style.display = 'none';
+          }
+        }
+        document.addEventListener('DOMContentLoaded', sourceKindChanged);
+      </script>
 
       <div class="row">
         <div style="flex:1; min-width:120px;">
