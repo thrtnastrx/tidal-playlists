@@ -6,7 +6,35 @@
 
 FROM python:3.12-slim-bookworm
 
-RUN apt-get update && apt-get install -y --no-install-recommends gosu \
+# PySide6 imports need common GL/XCB stack even for headless (Qt platform init).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gosu \
+    libgl1 \
+    libegl1 \
+    libglib2.0-0 \
+    libxcb-util1 \
+    libxcb-cursor0 \
+    libxkbcommon-x11-0 \
+    libxcb-xinerama0 \
+    libxcb-icccm4 \
+    libxcb-image0 \
+    libxcb-keysyms1 \
+    libxcb-randr0 \
+    libxcb-render-util0 \
+    libxcb-shape0 \
+    libxcb-shm0 \
+    libxcb-sync1 \
+    libxcb-xfixes0 \
+    libxcb-xinput0 \
+    libxcb-xkb1 \
+    libx11-6 \
+    libx11-xcb1 \
+    libxext6 \
+    libxrender1 \
+    libfontconfig1 \
+    libfreetype6 \
+    libdbus-1-3 \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 1000 appuser
@@ -14,6 +42,8 @@ RUN useradd --create-home --uid 1000 appuser
 WORKDIR /app
 ENV HOME=/home/appuser
 ENV PYTHONPATH=/app
+# Avoid headless import trying to use xcb without a display.
+ENV QT_QPA_PLATFORM=offscreen
 
 COPY requirements-web.txt .
 RUN pip install --no-cache-dir -r requirements-web.txt
@@ -21,7 +51,11 @@ RUN pip install --no-cache-dir -r requirements-web.txt
 COPY tidal_playlist_rotator_v6_6.py .
 COPY web/ ./web/
 COPY docker-entrypoint-web.sh /docker-entrypoint-web.sh
-RUN chmod +x /docker-entrypoint-web.sh
+RUN chmod +x /docker-entrypoint-web.sh \
+    && chown -R appuser:appuser /app
+
+# Fail the image build if PySide6 / Qt cannot import (common cause of "port not listening").
+RUN gosu appuser python -c "import tidal_playlist_rotator_v6_6; print('tidal import ok')"
 
 EXPOSE 8080
 ENTRYPOINT ["/docker-entrypoint-web.sh"]
