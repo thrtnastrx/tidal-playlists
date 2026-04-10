@@ -3,8 +3,7 @@
 TIDAL Playlist Rotator v6.6
 
 PySide6 GUI: pick a **playlist** or **My Collection** (saved tracks) as the track pool, choose one or
-more **target playlists**, and periodically replace those targets with a random subset (same pick for
-each target per run).
+more **target playlists**, and periodically replace each target with its **own** random subset per run.
 
 Status:
 - GUI: implemented
@@ -1393,9 +1392,9 @@ class PlaylistEngine:
         count: int,
         exclude_last_n_runs: int,
     ) -> Tuple[bool, str]:
-        selected: List[dict] = []
         tgts: List[str] = []
         src_key = source_playlist_id
+        combined_preview: List[dict] = []
         try:
             tgts = [str(x).strip() for x in target_playlist_ids if str(x).strip()]
             if not tgts:
@@ -1412,31 +1411,43 @@ class PlaylistEngine:
 
             self.logger.log(f"Fetched {len(source_tracks)} source tracks.")
 
-            recent_ids = (
-                self.db.recent_track_ids_union(tgts, exclude_last_n_runs)
-                if exclude_last_n_runs > 0
-                else set()
-            )
-            selected = self.select_tracks(
-                source_tracks, count, exclude_last_n_runs, recent_ids
-            )
-            self.last_selected_tracks = selected
-            self.logger.log(f"Selected {len(selected)} tracks; applying to {len(tgts)} playlist(s).")
-
-            ids = [str(t.get("id", "")) for t in selected]
             for tgt in tgts:
-                self.tidal.replace_playlist_tracks(tgt, ids)
-                one = f"Updated playlist {tgt} with {len(selected)} tracks."
-                self.db.save_run(src_key, tgt, selected, "success", one)
-            msg = f"Updated {len(tgts)} playlist(s) with {len(selected)} tracks each."
+                sel: List[dict] = []
+                try:
+                    recent_ids = (
+                        self.db.recent_track_ids(tgt, exclude_last_n_runs)
+                        if exclude_last_n_runs > 0
+                        else set()
+                    )
+                    sel = self.select_tracks(
+                        source_tracks, count, exclude_last_n_runs, recent_ids
+                    )
+                    combined_preview.extend(sel)
+                    ids = [str(t.get("id", "")) for t in sel]
+                    self.logger.log(
+                        f"Selected {len(sel)} tracks for target {tgt}; writing playlist."
+                    )
+                    self.tidal.replace_playlist_tracks(tgt, ids)
+                    one = f"Updated playlist {tgt} with {len(sel)} tracks."
+                    self.db.save_run(src_key, tgt, sel, "success", one)
+                except Exception as exc:
+                    self.last_selected_tracks = combined_preview
+                    msg = str(exc)
+                    self.db.save_run(src_key, tgt, sel, "failed", msg)
+                    self.logger.log(f"Rotation failed on target {tgt}: {msg}")
+                    return False, msg
+
+            self.last_selected_tracks = combined_preview
+            msg = f"Updated {len(tgts)} playlist(s) with up to {count} track(s) each (independent random picks)."
             self.logger.log(msg)
             return True, msg
         except Exception as exc:
-            self.last_selected_tracks = selected
+            self.last_selected_tracks = combined_preview
             msg = str(exc)
-            for tgt in tgts:
-                self.db.save_run(src_key, tgt, selected, "failed", msg)
             self.logger.log(f"Rotation failed: {msg}")
+            if tgts:
+                for tgt in tgts:
+                    self.db.save_run(src_key, tgt, [], "failed", msg)
             return False, msg
 
 
