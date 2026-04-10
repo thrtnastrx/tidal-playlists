@@ -135,6 +135,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _qt_process_events() -> None:
+    """No-op when Qt app is not running (e.g. FastAPI web server importing this module)."""
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
+
+
 class AppLogger:
     def __init__(self, widget: QPlainTextEdit):
         self.widget = widget
@@ -309,7 +316,7 @@ class OAuthCallbackServer:
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
-    def start(self, logger: Optional[AppLogger] = None) -> None:
+    def start(self, logger: Optional[Any] = None) -> None:
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -442,7 +449,7 @@ class TidalClient:
         "user_collections_tracks": "/userCollections/{id}/relationships/tracks",
     }
 
-    def __init__(self, db: DB, logger: AppLogger):
+    def __init__(self, db: DB, logger: Any):
         self.db = db
         self.logger = logger
         self.session = requests.Session()
@@ -570,7 +577,7 @@ class TidalClient:
 
         timeout = time.time() + 180
         while time.time() < timeout and not server.code and not server.error:
-            QApplication.processEvents()
+            _qt_process_events()
             time.sleep(0.05)
         server.stop()
 
@@ -619,7 +626,7 @@ class TidalClient:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self._fetch_oauth_token, token_data)
             while not future.done():
-                QApplication.processEvents()
+                _qt_process_events()
                 time.sleep(0.02)
             resp = future.result()
         self._store_oauth_token_response(resp)
@@ -659,6 +666,46 @@ class TidalClient:
         self.logger.log("OAuth: exchanging code for access token…")
         resp = self._fetch_oauth_token(data)
         self._store_oauth_token_response(resp)
+
+    def oauth_build_authorize(self) -> tuple[str, str, str]:
+        """Build TIDAL authorize URL (PKCE). Returns (auth_url, state, code_verifier)."""
+        if not self.client_id:
+            raise RuntimeError("Set Client ID first.")
+        effective_scope = (self.scope or "").strip() or DEFAULT_SCOPE
+        state = secrets.token_urlsafe(24)
+        code_verifier, code_challenge = self._generate_pkce_pair()
+        params = {
+            "response_type": "code",
+            "client_id": self.client_id,
+            "redirect_uri": self.redirect_uri,
+            "scope": effective_scope,
+            "state": state,
+            "code_challenge_method": "S256",
+            "code_challenge": code_challenge,
+        }
+        auth_url = f"{self.AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
+        self.logger.log(
+            f"OAuth (web): redirect_uri={self.redirect_uri!r} — must match developer.tidal.com exactly."
+        )
+        return auth_url, state, code_verifier
+
+    def oauth_finish_authorize(
+        self,
+        code: Optional[str],
+        code_verifier: str,
+        expected_state: str,
+        received_state: Optional[str],
+        error: Optional[str] = None,
+    ) -> None:
+        """Complete OAuth from a browser redirect (e.g. FastAPI /auth/callback)."""
+        if error:
+            raise RuntimeError(f"OAuth error: {error}")
+        if not code:
+            raise RuntimeError("Missing authorization code.")
+        if received_state is not None and received_state != expected_state:
+            raise RuntimeError("OAuth state mismatch.")
+        self.exchange_code_for_token(code, code_verifier)
+        self.logger.log("Authenticated successfully.")
 
     def refresh_access_token(self) -> None:
         token = self.token_data()
@@ -732,7 +779,7 @@ class TidalClient:
                 except Exception:
                     wait_s = 5
                 self.logger.log(f"Rate limited ({label}); waiting {wait_s}s ({retries}/{max_retries}).")
-                QApplication.processEvents()
+                _qt_process_events()
                 time.sleep(wait_s)
 
     def _get_raw(self, path: str, params: Optional[dict] = None) -> requests.Response:
@@ -945,7 +992,7 @@ class TidalClient:
                         f"Rate limited on {path}; waiting {retry_after}s before retry "
                         f"{retries_used}/{max_429_retries}."
                     )
-                    QApplication.processEvents()
+                    _qt_process_events()
                     time.sleep(retry_after)
                     continue
                 raise
@@ -1089,7 +1136,7 @@ class TidalClient:
 
 
 class PlaylistEngine:
-    def __init__(self, db: DB, tidal: TidalClient, logger: AppLogger):
+    def __init__(self, db: DB, tidal: TidalClient, logger: Any):
         self.db = db
         self.tidal = tidal
         self.logger = logger

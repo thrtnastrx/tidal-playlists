@@ -19,6 +19,11 @@
 #
 # Data (SQLite + settings) persists in the named volume `tidal_rotator_data`.
 # Port 8765 must be published for OAuth (and matches the redirect URI port).
+#
+# Browser UI (FastAPI): optional service `tidal-web` on port 8080 — register redirect
+#   http://<host>:8080/auth/callback
+#   docker compose up -d --build tidal-web
+#   (Shares the same SQLite volume as the Qt container.)
 
 services:
   tidal-playlist-rotator:
@@ -42,6 +47,21 @@ services:
       - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
     stdin_open: true
     tty: true
+
+  tidal-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: tidal-playlist-web:local
+    container_name: tidal-playlist-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      WEB_PORT: "8080"
+      WEB_SECRET_KEY: ${WEB_SECRET_KEY:-dev-change-me-use-long-random-string-in-prod!!!}
+    volumes:
+      - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
 
 volumes:
   tidal_rotator_data:

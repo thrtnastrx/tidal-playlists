@@ -1,0 +1,27 @@
+# Web UI for TIDAL Playlist Rotator — FastAPI (browser-based config + OAuth).
+# Same SQLite volume as the PySide6 container (`tidal_rotator_data`).
+#
+# Build: docker build -f Dockerfile.web -t tidal-playlist-web .
+# Run:  register redirect URI http://HOST:8080/auth/callback at developer.tidal.com
+
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --uid 1000 appuser
+
+WORKDIR /app
+ENV HOME=/home/appuser
+ENV PYTHONPATH=/app
+
+COPY requirements-web.txt .
+RUN pip install --no-cache-dir -r requirements-web.txt
+
+COPY tidal_playlist_rotator_v6_6.py .
+COPY web/ ./web/
+COPY docker-entrypoint-web.sh /docker-entrypoint-web.sh
+RUN chmod +x /docker-entrypoint-web.sh
+
+EXPOSE 8080
+ENTRYPOINT ["/docker-entrypoint-web.sh"]
