@@ -40,6 +40,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import requests
+from notifications import (
+    PlaylistRunSummary,
+    default_notification_settings,
+    send_rotation_notifications,
+)
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -1346,6 +1351,7 @@ class PlaylistEngine:
         self.tidal = tidal
         self.logger = logger
         self.last_selected_tracks: List[dict] = []
+        self.last_run_summaries: List[PlaylistRunSummary] = []
 
     def select_tracks(
         self,
@@ -1395,6 +1401,7 @@ class PlaylistEngine:
         tgts: List[str] = []
         src_key = source_playlist_id
         combined_preview: List[dict] = []
+        self.last_run_summaries = []
         try:
             tgts = [str(x).strip() for x in target_playlist_ids if str(x).strip()]
             if not tgts:
@@ -1430,10 +1437,21 @@ class PlaylistEngine:
                     self.tidal.replace_playlist_tracks(tgt, ids)
                     one = f"Updated playlist {tgt} with {len(sel)} tracks."
                     self.db.save_run(src_key, tgt, sel, "success", one)
+                    self.last_run_summaries.append(
+                        PlaylistRunSummary(playlist_id=tgt, playlist_name="", tracks=list(sel))
+                    )
                 except Exception as exc:
                     self.last_selected_tracks = combined_preview
                     msg = str(exc)
                     self.db.save_run(src_key, tgt, sel, "failed", msg)
+                    self.last_run_summaries.append(
+                        PlaylistRunSummary(
+                            playlist_id=tgt,
+                            playlist_name="",
+                            tracks=list(sel),
+                            status="failed",
+                        )
+                    )
                     self.logger.log(f"Rotation failed on target {tgt}: {msg}")
                     return False, msg
 
@@ -1568,6 +1586,54 @@ class MainWindow(QMainWindow):
         self.save_job_btn.clicked.connect(self.save_job)
         self.run_now_btn.clicked.connect(self.run_now)
 
+        notify_box = QGroupBox("Notifications (after rotation)")
+        notify_form = QFormLayout(notify_box)
+        self.notify_enable_check = QCheckBox("Send notification when a run finishes")
+        self.notify_success_check = QCheckBox("On success")
+        self.notify_failure_check = QCheckBox("On failure")
+        self.notify_success_check.setChecked(True)
+        notify_when = QHBoxLayout()
+        notify_when.addWidget(self.notify_success_check)
+        notify_when.addWidget(self.notify_failure_check)
+        notify_when.addStretch()
+
+        self.email_enable_check = QCheckBox("Email (SMTP)")
+        self.smtp_host_edit = QLineEdit()
+        self.smtp_host_edit.setPlaceholderText("smtp.gmail.com")
+        self.smtp_port_spin = QSpinBox()
+        self.smtp_port_spin.setRange(1, 65535)
+        self.smtp_port_spin.setValue(587)
+        self.smtp_tls_check = QCheckBox("Use STARTTLS (uncheck for SMTPS on port 465)")
+        self.smtp_tls_check.setChecked(True)
+        self.smtp_user_edit = QLineEdit()
+        self.smtp_pass_edit = QLineEdit()
+        self.smtp_pass_edit.setEchoMode(QLineEdit.Password)
+        self.email_from_edit = QLineEdit()
+        self.email_to_edit = QLineEdit()
+        self.email_to_edit.setPlaceholderText("you@example.com, other@example.com")
+
+        self.push_enable_check = QCheckBox("Push (HTTP — ntfy.sh, Slack webhook, etc.)")
+        self.push_url_edit = QLineEdit()
+        self.push_url_edit.setPlaceholderText("https://ntfy.sh/your-secret-topic")
+        self.notify_max_tracks_spin = QSpinBox()
+        self.notify_max_tracks_spin.setRange(5, 500)
+        self.notify_max_tracks_spin.setValue(50)
+        self.notify_max_tracks_spin.setToolTip("Max tracks listed per playlist in the message body.")
+
+        notify_form.addRow("", self.notify_enable_check)
+        notify_form.addRow("When", notify_when)
+        notify_form.addRow("", self.email_enable_check)
+        notify_form.addRow("SMTP host", self.smtp_host_edit)
+        notify_form.addRow("SMTP port", self.smtp_port_spin)
+        notify_form.addRow("", self.smtp_tls_check)
+        notify_form.addRow("SMTP user", self.smtp_user_edit)
+        notify_form.addRow("SMTP password", self.smtp_pass_edit)
+        notify_form.addRow("From", self.email_from_edit)
+        notify_form.addRow("To", self.email_to_edit)
+        notify_form.addRow("", self.push_enable_check)
+        notify_form.addRow("Push URL", self.push_url_edit)
+        notify_form.addRow("Max tracks / playlist in message", self.notify_max_tracks_spin)
+
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Playlist", "ID", "Tracks"])
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -1578,6 +1644,7 @@ class MainWindow(QMainWindow):
 
         root.addWidget(credentials_box)
         root.addWidget(config_box)
+        root.addWidget(notify_box)
         root.addWidget(QLabel("Playlists"))
         root.addWidget(self.table, 1)
         root.addWidget(QLabel("Preview Selection"))
@@ -1650,6 +1717,110 @@ class MainWindow(QMainWindow):
         self.source_kind_combo.setCurrentIndex(idx)
         self.source_id_edit.setText(job.get("source_playlist_id", "") or "")
         self._apply_source_kind_ui()
+        self._load_notification_form(self.db.get_config("notification_settings", {}))
+
+    def _notification_settings_from_form(self) -> dict:
+        return {
+            "enabled": self.notify_enable_check.isChecked(),
+            "notify_on_success": self.notify_success_check.isChecked(),
+            "notify_on_failure": self.notify_failure_check.isChecked(),
+            "email_enabled": self.email_enable_check.isChecked(),
+            "smtp_host": self.smtp_host_edit.text().strip(),
+            "smtp_port": self.smtp_port_spin.value(),
+            "smtp_use_tls": self.smtp_tls_check.isChecked(),
+            "smtp_user": self.smtp_user_edit.text().strip(),
+            "smtp_password": self.smtp_pass_edit.text(),
+            "email_from": self.email_from_edit.text().strip(),
+            "email_to": self.email_to_edit.text().strip(),
+            "push_enabled": self.push_enable_check.isChecked(),
+            "push_url": self.push_url_edit.text().strip(),
+            "max_tracks_per_playlist": self.notify_max_tracks_spin.value(),
+        }
+
+    def _load_notification_form(self, settings: dict) -> None:
+        cfg = {**default_notification_settings(), **(settings or {})}
+        self.notify_enable_check.setChecked(bool(cfg.get("enabled")))
+        self.notify_success_check.setChecked(bool(cfg.get("notify_on_success", True)))
+        self.notify_failure_check.setChecked(bool(cfg.get("notify_on_failure")))
+        self.email_enable_check.setChecked(bool(cfg.get("email_enabled")))
+        self.smtp_host_edit.setText(str(cfg.get("smtp_host") or ""))
+        self.smtp_port_spin.setValue(int(cfg.get("smtp_port") or 587))
+        self.smtp_tls_check.setChecked(bool(cfg.get("smtp_use_tls", True)))
+        self.smtp_user_edit.setText(str(cfg.get("smtp_user") or ""))
+        self.smtp_pass_edit.setText(str(cfg.get("smtp_password") or ""))
+        self.email_from_edit.setText(str(cfg.get("email_from") or ""))
+        self.email_to_edit.setText(str(cfg.get("email_to") or ""))
+        self.push_enable_check.setChecked(bool(cfg.get("push_enabled")))
+        self.push_url_edit.setText(str(cfg.get("push_url") or ""))
+        self.notify_max_tracks_spin.setValue(int(cfg.get("max_tracks_per_playlist") or 50))
+
+    def _effective_notification_settings(self) -> dict:
+        cfg = {**default_notification_settings(), **self._notification_settings_from_form()}
+        env_on = (os.environ.get("TIDAL_NOTIFY_ENABLED") or "").strip().lower()
+        if env_on in ("1", "true", "yes", "on"):
+            cfg["enabled"] = True
+        ntfy = (os.environ.get("TIDAL_NTFY_URL") or os.environ.get("TIDAL_PUSH_URL") or "").strip()
+        if ntfy:
+            cfg["push_enabled"] = True
+            cfg["push_url"] = ntfy
+        if (os.environ.get("TIDAL_EMAIL_TO") or "").strip():
+            cfg["email_enabled"] = True
+            cfg["email_to"] = os.environ["TIDAL_EMAIL_TO"].strip()
+        if (os.environ.get("SMTP_HOST") or "").strip():
+            cfg["email_enabled"] = True
+            cfg["smtp_host"] = os.environ["SMTP_HOST"].strip()
+        if os.environ.get("SMTP_PORT"):
+            cfg["smtp_port"] = int(os.environ["SMTP_PORT"])
+        if (os.environ.get("SMTP_USER") or "").strip():
+            cfg["smtp_user"] = os.environ["SMTP_USER"].strip()
+        if os.environ.get("SMTP_PASSWORD"):
+            cfg["smtp_password"] = os.environ["SMTP_PASSWORD"]
+        if (os.environ.get("TIDAL_EMAIL_FROM") or "").strip():
+            cfg["email_from"] = os.environ["TIDAL_EMAIL_FROM"].strip()
+        return cfg
+
+    def _summaries_with_playlist_names(self) -> List[PlaylistRunSummary]:
+        names = {str(p.id): p.name for p in self.playlists}
+        out: List[PlaylistRunSummary] = []
+        for s in self.engine.last_run_summaries:
+            out.append(
+                PlaylistRunSummary(
+                    playlist_id=s.playlist_id,
+                    playlist_name=names.get(s.playlist_id, s.playlist_id),
+                    tracks=list(s.tracks),
+                    status=s.status,
+                )
+            )
+        return out
+
+    def _send_run_notifications(self, ok: bool, msg: str) -> None:
+        settings = self._effective_notification_settings()
+        if not settings.get("enabled"):
+            return
+        summaries = self._summaries_with_playlist_names()
+
+        def _work() -> list[str]:
+            return send_rotation_notifications(
+                settings,
+                summaries,
+                success=ok,
+                summary_line=msg,
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_work)
+            while not future.done():
+                QApplication.processEvents()
+                time.sleep(0.02)
+            errors = future.result()
+
+        if not errors:
+            if settings.get("email_enabled"):
+                self.logger.log(f"Notification: email sent to {settings.get('email_to', '')!r}.")
+            if settings.get("push_enabled"):
+                self.logger.log("Notification: push sent.")
+        for err in errors:
+            self.logger.log(f"Notification error: {err}")
 
     def save_api_settings(self) -> None:
         self.tidal.save_settings(
@@ -1781,6 +1952,7 @@ class MainWindow(QMainWindow):
             "last_run_utc": self.db.get_config("rotation_job", {}).get("last_run_utc"),
         }
         self.db.set_config("rotation_job", job)
+        self.db.set_config("notification_settings", self._notification_settings_from_form())
         self.logger.log(
             f"Saved rotation job. source={source_kind} targets={len(target_ids)} playlist(s)"
         )
@@ -1811,6 +1983,7 @@ class MainWindow(QMainWindow):
             self._populate_preview_table(self.engine.last_selected_tracks)
             job["last_run_utc"] = utcnow().isoformat()
             self.db.set_config("rotation_job", job)
+            self._send_run_notifications(ok, msg)
             if ok:
                 self.statusBar().showMessage("Playlist updated", 3000)
             else:

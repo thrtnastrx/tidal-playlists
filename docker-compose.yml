@@ -24,6 +24,11 @@
 #   http://<host>:8080/auth/callback
 #   docker compose up -d --build tidal-web
 #   (Shares the same SQLite volume as the Qt container.)
+#
+# Notifications (optional env overrides UI settings):
+#   TIDAL_NOTIFY_ENABLED=1
+#   TIDAL_NTFY_URL=https://ntfy.sh/your-topic
+#   SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD / TIDAL_EMAIL_FROM / TIDAL_EMAIL_TO
 
 services:
   tidal-playlist-rotator:

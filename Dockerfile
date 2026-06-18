@@ -59,7 +59,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY tidal_playlist_rotator_v6_6.py .
+COPY tidal_playlist_rotator_v6_6.py notifications.py .
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 
 RUN useradd --create-home --uid 1000 appuser \
