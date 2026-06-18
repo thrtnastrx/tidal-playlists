@@ -35,7 +35,7 @@ if [ "${USE_XVFB:-1}" = "1" ] || [ "${USE_XVFB:-}" = "true" ]; then
     fi
   fi
 
-  exec python3 /app/tidal_playlist_rotator_v6_6.py "$@"
+  exec python3 /app/tidal_playlist_rotator.py "$@"
 else
-  exec python3 /app/tidal_playlist_rotator_v6_6.py "$@"
+  exec python3 /app/tidal_playlist_rotator.py "$@"
 fi

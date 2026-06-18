@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TIDAL Playlist Rotator v6.6
+TIDAL Playlist Rotator
 
 PySide6 GUI: pick a **playlist** or **My Collection** (saved tracks) as the track pool, choose one or
 more **target playlists**, and periodically replace each target with its **own** random subset per run.
@@ -72,7 +72,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-APP_NAME = "TIDAL Playlist Rotator v6.6"
+APP_NAME = "TIDAL Playlist Rotator"
 APP_DIR = Path.home() / ".tidal_playlist_rotator"
 DB_PATH = APP_DIR / "app.db"
 SETTINGS_PATH = APP_DIR / "settings.json"

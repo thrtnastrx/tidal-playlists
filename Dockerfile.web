@@ -48,14 +48,14 @@ ENV QT_QPA_PLATFORM=offscreen
 COPY requirements-web.txt .
 RUN pip install --no-cache-dir -r requirements-web.txt
 
-COPY tidal_playlist_rotator_v6_6.py .
+COPY tidal_playlist_rotator.py .
 COPY web/ ./web/
 COPY docker-entrypoint-web.sh /docker-entrypoint-web.sh
 RUN chmod +x /docker-entrypoint-web.sh \
     && chown -R appuser:appuser /app
 
 # Fail the image build if PySide6 / Qt cannot import (common cause of "port not listening").
-RUN gosu appuser python -c "import tidal_playlist_rotator_v6_6; print('tidal import ok')"
+RUN gosu appuser python -c "import tidal_playlist_rotator; print('tidal import ok')"
 
 EXPOSE 8080
 ENTRYPOINT ["/docker-entrypoint-web.sh"]
