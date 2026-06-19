@@ -167,6 +167,42 @@
     </form>
   </div>
 
+  <h2>Notifications (ntfy.sh)</h2>
+  <div class="card">
+    <p class="hint">Push alerts after a rotation run. Subscribe on your phone with the
+      <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> app using the same topic URL.
+      Success and failure details appear in the <strong>Log</strong> below.</p>
+    <form method="post" action="/notifications/save">
+      <div class="row">
+        <label><input type="checkbox" name="notify_enabled" {% if notification_settings.get('enabled') %}checked{% endif %}/>
+          Enable notifications after runs</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" name="notify_on_success" {% if notification_settings.get('notify_on_success', True) %}checked{% endif %}/>
+          On success</label>
+        <label><input type="checkbox" name="notify_on_failure" {% if notification_settings.get('notify_on_failure') %}checked{% endif %}/>
+          On failure</label>
+      </div>
+      <label for="push_url">ntfy.sh topic URL</label>
+      <input id="push_url" name="push_url" type="text"
+        value="{{ notification_settings.get('push_url', '') }}"
+        placeholder="https://ntfy.sh/your-secret-topic" autocomplete="off"/>
+      <p class="hint">Example: <code>https://ntfy.sh/my-rotator-alerts</code> — pick a hard-to-guess topic name.</p>
+      <label><input type="checkbox" name="push_enabled" {% if notification_settings.get('push_enabled') or notification_settings.get('push_url') %}checked{% endif %}/>
+        Use ntfy push (auto-enabled when URL is set)</label>
+      <label for="max_tracks_per_playlist" style="margin-top:0.75rem;">Max tracks listed per playlist in message</label>
+      <input id="max_tracks_per_playlist" name="max_tracks_per_playlist" type="number" min="5" max="500"
+        value="{{ notification_settings.get('max_tracks_per_playlist', 50) }}" style="width:6rem;"/>
+      <div class="row" style="margin-top:0.75rem;">
+        <button type="submit">Save notification settings</button>
+      </div>
+    </form>
+    <form method="post" action="/notifications/test-ntfy" style="margin-top:0.5rem;">
+      <button type="submit" class="secondary">Send ntfy test</button>
+      <span class="hint">Uses saved URL; check Log for HTTP result.</span>
+    </form>
+  </div>
+
   <h2>Log</h2>
   <pre class="log">{% for line in log_lines %}{{ line }}
 {% endfor %}</pre>

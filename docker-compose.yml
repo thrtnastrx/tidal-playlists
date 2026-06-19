@@ -26,9 +26,8 @@
 #   (Shares the same SQLite volume as the Qt container.)
 #
 # Notifications (optional env overrides UI settings):
-#   TIDAL_NOTIFY_ENABLED=1
-#   TIDAL_NTFY_URL=https://ntfy.sh/your-topic
-#   SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD / TIDAL_EMAIL_FROM / TIDAL_EMAIL_TO
+#   Put these in a .env file next to docker-compose.yml (see .env.example).
+#   Do NOT add them as top-level keys in docker-compose.yml.
 
 services:
   tidal-playlist-rotator:
@@ -45,9 +44,17 @@ services:
       # Optional: set in shell or .env — avoids -nopw on untrusted networks
       # VNC_PASSWORD: "your-secret"
       # DISPLAY is set by docker-entrypoint.sh when USE_XVFB=1 (Xvfb :99).
-      # Optional defaults when settings were never saved in the volume:
-      # TIDAL_DEFAULT_REDIRECT_URI: http://172.16.20.208:8765/callback
-      # TIDAL_DEFAULT_SCOPE: collection.read collection.write playlists.read playlists.write
+      TIDAL_DEFAULT_REDIRECT_URI: ${TIDAL_DEFAULT_REDIRECT_URI:-}
+      TIDAL_DEFAULT_SCOPE: ${TIDAL_DEFAULT_SCOPE:-}
+      TIDAL_NOTIFY_ENABLED: ${TIDAL_NOTIFY_ENABLED:-}
+      TIDAL_NTFY_URL: ${TIDAL_NTFY_URL:-}
+      TIDAL_PUSH_URL: ${TIDAL_PUSH_URL:-}
+      TIDAL_EMAIL_TO: ${TIDAL_EMAIL_TO:-}
+      TIDAL_EMAIL_FROM: ${TIDAL_EMAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     volumes:
       - tidal_rotator_data:/home/appuser/.tidal_playlist_rotator
     stdin_open: true

@@ -48,7 +48,7 @@ ENV QT_QPA_PLATFORM=offscreen
 COPY requirements-web.txt .
 RUN pip install --no-cache-dir -r requirements-web.txt
 
-COPY tidal_playlist_rotator.py .
+COPY tidal_playlist_rotator.py notifications.py .
 COPY web/ ./web/
 COPY docker-entrypoint-web.sh /docker-entrypoint-web.sh
 RUN chmod +x /docker-entrypoint-web.sh \

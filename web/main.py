@@ -23,6 +23,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 import tidal_playlist_rotator as tidal
+import notifications as notify
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -127,6 +128,58 @@ def _run_job_now() -> tuple[bool, str]:
     )
 
 
+def _summaries_with_playlist_names() -> list[notify.PlaylistRunSummary]:
+    names: dict[str, str] = {}
+    try:
+        t = get_tidal()
+        if _safe_access_token(t):
+            names = {str(p.id): p.name for p in t.get_my_playlists()}
+    except Exception as exc:
+        list_logger().log(f"Notification: could not load playlist names: {exc}")
+    out: list[notify.PlaylistRunSummary] = []
+    for s in get_engine().last_run_summaries:
+        out.append(
+            notify.PlaylistRunSummary(
+                playlist_id=s.playlist_id,
+                playlist_name=names.get(s.playlist_id, s.playlist_id),
+                tracks=list(s.tracks),
+                status=s.status,
+            )
+        )
+    return out
+
+
+def _send_run_notifications(ok: bool, msg: str) -> None:
+    settings = notify.merge_notification_settings(db().get_config("notification_settings", {}))
+    if not settings.get("enabled"):
+        return
+    lg = list_logger()
+    summaries = _summaries_with_playlist_names()
+    errors = notify.send_rotation_notifications(
+        settings,
+        summaries,
+        success=ok,
+        summary_line=msg,
+        log=lg.log,
+    )
+    for err in errors:
+        lg.log(f"Notification error: {err}")
+
+
+def _notification_settings_from_form(data: dict[str, Any]) -> dict[str, Any]:
+    push_url = str(data.get("push_url") or "").strip()
+    push_on = data.get("push_enabled") == "on" or bool(push_url)
+    return {
+        "enabled": data.get("notify_enabled") == "on",
+        "notify_on_success": data.get("notify_on_success") != "off",
+        "notify_on_failure": data.get("notify_on_failure") == "on",
+        "email_enabled": False,
+        "push_enabled": push_on,
+        "push_url": push_url,
+        "max_tracks_per_playlist": int(data.get("max_tracks_per_playlist") or 50),
+    }
+
+
 def _scheduler_loop() -> None:
     while True:
         time.sleep(60)
@@ -146,6 +199,7 @@ def _scheduler_loop() -> None:
                 job["last_run_utc"] = tidal.utcnow().isoformat()
                 db().set_config("rotation_job", job)
                 list_logger().log(msg if ok else f"Scheduled run failed: {msg}")
+                _send_run_notifications(ok, msg)
         except Exception as exc:
             list_logger().log(f"Scheduler error: {exc}")
 
@@ -194,6 +248,9 @@ def create_app() -> FastAPI:
             raw_targets = [job.get("target_playlist_id")]
         target_selected_ids = _normalize_playlist_id_list(raw_targets)
         source_playlist_id_saved = str(job.get("source_playlist_id") or "").strip()
+        notification_settings = notify.merge_notification_settings(
+            db().get_config("notification_settings", {}) or {}
+        )
         # Starlette 0.38+: TemplateResponse(request, name, context) — not (name, context).
         return templates.TemplateResponse(
             request,
@@ -201,6 +258,7 @@ def create_app() -> FastAPI:
             {
                 "settings": settings,
                 "job": job,
+                "notification_settings": notification_settings,
                 "playlists": playlists,
                 "target_selected_ids": target_selected_ids,
                 "source_playlist_id_saved": source_playlist_id_saved,
@@ -268,6 +326,27 @@ def create_app() -> FastAPI:
             303,
         )
 
+    @app.post("/notifications/save")
+    async def notifications_save(request: Request) -> RedirectResponse:
+        form = await request.form()
+        data = dict(form)
+        cfg = _notification_settings_from_form(data)
+        db().set_config("notification_settings", cfg)
+        list_logger().log("Saved notification settings (web).")
+        if cfg.get("push_url"):
+            list_logger().log(f"ntfy.sh: push URL set to {notify.push_endpoint_label(cfg['push_url'])}")
+        return RedirectResponse("/?ok=" + urllib.parse.quote("Notification settings saved."), 303)
+
+    @app.post("/notifications/test-ntfy")
+    async def notifications_test_ntfy() -> RedirectResponse:
+        stored = db().get_config("notification_settings", {}) or {}
+        lg = list_logger()
+        lg.log("ntfy.sh: sending test notification…")
+        errors = notify.send_ntfy_test(stored, log=lg.log)
+        if errors:
+            return RedirectResponse("/?err=" + urllib.parse.quote("; ".join(errors)), 303)
+        return RedirectResponse("/?ok=" + urllib.parse.quote("ntfy.sh test notification sent."), 303)
+
     @app.post("/job/save")
     async def job_save(request: Request) -> RedirectResponse:
         form = await request.form()
@@ -314,6 +393,7 @@ def create_app() -> FastAPI:
             job = db().get_config("rotation_job", {})
             job["last_run_utc"] = tidal.utcnow().isoformat()
             db().set_config("rotation_job", job)
+            _send_run_notifications(ok, msg)
             if ok:
                 return RedirectResponse("/?ok=" + urllib.parse.quote(msg), 303)
             return RedirectResponse("/?err=" + urllib.parse.quote(msg), 303)

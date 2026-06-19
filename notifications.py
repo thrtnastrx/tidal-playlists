@@ -1,8 +1,10 @@
 """Email and HTTP push notifications after playlist rotation runs."""
 from __future__ import annotations
 
+import os
 import smtplib
 import ssl
+import urllib.parse
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from typing import Any, Callable, List, Optional, Sequence
@@ -36,6 +38,42 @@ def default_notification_settings() -> dict[str, Any]:
         "push_title": "TIDAL Playlist Rotator",
         "max_tracks_per_playlist": 50,
     }
+
+
+def merge_notification_settings(stored: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """SQLite/UI settings with Docker env overrides (TIDAL_NTFY_URL, etc.)."""
+    cfg = {**default_notification_settings(), **(stored or {})}
+    env_on = (os.environ.get("TIDAL_NOTIFY_ENABLED") or "").strip().lower()
+    if env_on in ("1", "true", "yes", "on"):
+        cfg["enabled"] = True
+    ntfy = (os.environ.get("TIDAL_NTFY_URL") or os.environ.get("TIDAL_PUSH_URL") or "").strip()
+    if ntfy:
+        cfg["push_enabled"] = True
+        cfg["push_url"] = ntfy
+    if (os.environ.get("TIDAL_EMAIL_TO") or "").strip():
+        cfg["email_enabled"] = True
+        cfg["email_to"] = os.environ["TIDAL_EMAIL_TO"].strip()
+    if (os.environ.get("SMTP_HOST") or "").strip():
+        cfg["email_enabled"] = True
+        cfg["smtp_host"] = os.environ["SMTP_HOST"].strip()
+    if os.environ.get("SMTP_PORT"):
+        cfg["smtp_port"] = int(os.environ["SMTP_PORT"])
+    if (os.environ.get("SMTP_USER") or "").strip():
+        cfg["smtp_user"] = os.environ["SMTP_USER"].strip()
+    if os.environ.get("SMTP_PASSWORD"):
+        cfg["smtp_password"] = os.environ["SMTP_PASSWORD"]
+    if (os.environ.get("TIDAL_EMAIL_FROM") or "").strip():
+        cfg["email_from"] = os.environ["TIDAL_EMAIL_FROM"].strip()
+    return cfg
+
+
+def push_endpoint_label(url: str) -> str:
+    """Short label for logs (scheme + host + path, no query)."""
+    try:
+        p = urllib.parse.urlparse(url.strip())
+        return f"{p.scheme}://{p.netloc}{p.path}" if p.netloc else url.strip()
+    except Exception:
+        return "(push url)"
 
 
 def format_rotation_report(
@@ -118,13 +156,11 @@ def send_rotation_notifications(
 
     if cfg.get("push_enabled"):
         try:
-            _send_push(cfg, subject, body)
-            if log:
-                log("Notification: push sent.")
+            _send_push(cfg, subject, body, log=log)
         except Exception as exc:
             errors.append(f"push: {exc}")
             if log:
-                log(f"Notification: push failed — {exc}")
+                log(f"ntfy.sh: delivery failed — {exc}")
 
     if cfg.get("enabled") and not cfg.get("email_enabled") and not cfg.get("push_enabled"):
         errors.append("notifications enabled but neither email nor push is turned on")
@@ -169,14 +205,22 @@ def _send_email(cfg: dict[str, Any], subject: str, body: str) -> None:
         smtp.send_message(msg)
 
 
-def _send_push(cfg: dict[str, Any], subject: str, body: str) -> None:
+def _send_push(
+    cfg: dict[str, Any],
+    subject: str,
+    body: str,
+    log: Optional[Callable[[str], None]] = None,
+) -> None:
     url = (cfg.get("push_url") or "").strip()
     if not url:
         raise RuntimeError("Push URL is required (e.g. https://ntfy.sh/your-topic).")
 
     title = (cfg.get("push_title") or "TIDAL Playlist Rotator").strip()
-    # ntfy.sh and many webhooks accept raw body + Title header; cap size for mobile.
+    endpoint = push_endpoint_label(url)
     payload = body if len(body) <= 3800 else body[:3800] + "\n…(truncated)"
+    if log:
+        log(f"ntfy.sh: POST {endpoint} ({len(payload)} bytes, title={subject!r})…")
+
     resp = requests.post(
         url,
         data=payload.encode("utf-8"),
@@ -187,5 +231,35 @@ def _send_push(cfg: dict[str, Any], subject: str, body: str) -> None:
         timeout=30,
         proxies={"http": None, "https": None},
     )
+    if log:
+        if resp.ok:
+            detail = (resp.text or "").strip()[:120]
+            suffix = f" — {detail}" if detail else ""
+            log(f"ntfy.sh: success HTTP {resp.status_code} from {endpoint}{suffix}")
+        else:
+            log(
+                f"ntfy.sh: failed HTTP {resp.status_code} from {endpoint}: "
+                f"{(resp.text or '')[:300]}"
+            )
     if not resp.ok:
         raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
+
+
+def send_ntfy_test(settings: dict[str, Any], log: Optional[Callable[[str], None]] = None) -> list[str]:
+    """Send a short test message to the configured push URL."""
+    cfg = merge_notification_settings(settings)
+    url = (cfg.get("push_url") or "").strip()
+    if not url:
+        return ["ntfy.sh: no push URL configured"]
+    if not cfg.get("push_enabled") and not url:
+        return ["ntfy.sh: enable push / set URL first"]
+    try:
+        _send_push(
+            {**cfg, "push_enabled": True},
+            "TIDAL rotator test",
+            "Test notification from TIDAL Playlist Rotator.\nIf you see this, ntfy.sh is configured correctly.",
+            log=log,
+        )
+        return []
+    except Exception as exc:
+        return [f"ntfy.sh: {exc}"]

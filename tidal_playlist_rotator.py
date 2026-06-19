@@ -43,6 +43,7 @@ import requests
 from notifications import (
     PlaylistRunSummary,
     default_notification_settings,
+    merge_notification_settings,
     send_rotation_notifications,
 )
 from PySide6.QtCore import QTimer, Qt
@@ -1755,29 +1756,7 @@ class MainWindow(QMainWindow):
         self.notify_max_tracks_spin.setValue(int(cfg.get("max_tracks_per_playlist") or 50))
 
     def _effective_notification_settings(self) -> dict:
-        cfg = {**default_notification_settings(), **self._notification_settings_from_form()}
-        env_on = (os.environ.get("TIDAL_NOTIFY_ENABLED") or "").strip().lower()
-        if env_on in ("1", "true", "yes", "on"):
-            cfg["enabled"] = True
-        ntfy = (os.environ.get("TIDAL_NTFY_URL") or os.environ.get("TIDAL_PUSH_URL") or "").strip()
-        if ntfy:
-            cfg["push_enabled"] = True
-            cfg["push_url"] = ntfy
-        if (os.environ.get("TIDAL_EMAIL_TO") or "").strip():
-            cfg["email_enabled"] = True
-            cfg["email_to"] = os.environ["TIDAL_EMAIL_TO"].strip()
-        if (os.environ.get("SMTP_HOST") or "").strip():
-            cfg["email_enabled"] = True
-            cfg["smtp_host"] = os.environ["SMTP_HOST"].strip()
-        if os.environ.get("SMTP_PORT"):
-            cfg["smtp_port"] = int(os.environ["SMTP_PORT"])
-        if (os.environ.get("SMTP_USER") or "").strip():
-            cfg["smtp_user"] = os.environ["SMTP_USER"].strip()
-        if os.environ.get("SMTP_PASSWORD"):
-            cfg["smtp_password"] = os.environ["SMTP_PASSWORD"]
-        if (os.environ.get("TIDAL_EMAIL_FROM") or "").strip():
-            cfg["email_from"] = os.environ["TIDAL_EMAIL_FROM"].strip()
-        return cfg
+        return merge_notification_settings(self._notification_settings_from_form())
 
     def _summaries_with_playlist_names(self) -> List[PlaylistRunSummary]:
         names = {str(p.id): p.name for p in self.playlists}
@@ -1805,6 +1784,7 @@ class MainWindow(QMainWindow):
                 summaries,
                 success=ok,
                 summary_line=msg,
+                log=self.logger.log,
             )
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -1817,8 +1797,6 @@ class MainWindow(QMainWindow):
         if not errors:
             if settings.get("email_enabled"):
                 self.logger.log(f"Notification: email sent to {settings.get('email_to', '')!r}.")
-            if settings.get("push_enabled"):
-                self.logger.log("Notification: push sent.")
         for err in errors:
             self.logger.log(f"Notification error: {err}")
 
