@@ -210,7 +210,15 @@ def create_app() -> FastAPI:
         secret = "dev-insecure-change-WEB_SECRET_KEY-in-production-min-32-chars!!"
 
     app = FastAPI(title="TIDAL Playlist Rotator (Web)")
-    app.add_middleware(SessionMiddleware, secret_key=secret, same_site="lax")
+    # Session cookies are a fallback; OAuth PKCE state is also stored in SQLite so
+    # login still works when the browser drops the cookie on return from TIDAL.
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=secret,
+        same_site="lax",
+        https_only=False,
+        max_age=60 * 60 * 12,
+    )
 
     @app.on_event("startup")
     def _startup() -> None:
@@ -290,8 +298,22 @@ def create_app() -> FastAPI:
         if not t.client_id.strip():
             return RedirectResponse("/?err=" + urllib.parse.quote("Set Client ID and save settings first."), 303)
         auth_url, state, verifier = t.oauth_build_authorize()
+        # Cookie session (nice-to-have) + SQLite pending (required for reliable web OAuth).
         request.session["oauth_state"] = state
         request.session["pkce_verifier"] = verifier
+        db().set_config(
+            "oauth_pending",
+            {
+                "state": state,
+                "code_verifier": verifier,
+                "created_at": time.time(),
+                "redirect_uri": t.redirect_uri,
+            },
+        )
+        list_logger().log(
+            f"OAuth login started; use redirect_uri={t.redirect_uri!r} "
+            "(must match developer.tidal.com and the URL you open this site with)."
+        )
         return RedirectResponse(auth_url)
 
     @app.get("/auth/callback")
@@ -300,18 +322,43 @@ def create_app() -> FastAPI:
         state = request.query_params.get("state")
         error = request.query_params.get("error")
         t = get_tidal()
+
         expected = request.session.get("oauth_state")
         verifier = request.session.get("pkce_verifier")
-        if verifier is None or expected is None:
-            return RedirectResponse("/?err=" + urllib.parse.quote("OAuth session lost; try Login again."), 303)
+        pending = db().get_config("oauth_pending", {}) or {}
+        if not isinstance(pending, dict):
+            pending = {}
+
+        # Prefer cookie session; fall back to SQLite pending keyed by state.
+        if (verifier is None or expected is None) and pending:
+            age = time.time() - float(pending.get("created_at") or 0)
+            if age <= 900 and state and state == pending.get("state"):
+                expected = str(pending.get("state") or "")
+                verifier = str(pending.get("code_verifier") or "")
+                list_logger().log("OAuth: recovered PKCE state from SQLite (browser session cookie missing).")
+            elif age > 900:
+                list_logger().log("OAuth: pending login expired (>15 min); start Login again.")
+
+        if not verifier or not expected:
+            db().set_config("oauth_pending", {})
+            return RedirectResponse(
+                "/?err="
+                + urllib.parse.quote(
+                    "OAuth session lost. Open the site at the same host as Redirect URI "
+                    "(e.g. http://172.16.22.105:8080), Save settings, then Log in again."
+                ),
+                303,
+            )
         try:
             t.oauth_finish_authorize(code, verifier, expected, state, error)
         except Exception as exc:
             request.session.pop("oauth_state", None)
             request.session.pop("pkce_verifier", None)
+            db().set_config("oauth_pending", {})
             return RedirectResponse("/?err=" + urllib.parse.quote(str(exc)), 303)
         request.session.pop("oauth_state", None)
         request.session.pop("pkce_verifier", None)
+        db().set_config("oauth_pending", {})
         return RedirectResponse("/?ok=logged_in", 303)
 
     @app.get("/auth/logout")
