@@ -42,16 +42,37 @@ _job_lock = threading.Lock()
 
 
 class ListLogger:
-    """Duck-compatible with AppLogger; stores lines for the web UI."""
+    """Duck-compatible with AppLogger; stores lines for the web UI and on disk."""
 
-    def __init__(self) -> None:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
         self.lines: list[str] = []
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if self.path.is_file():
+                text = self.path.read_text(encoding="utf-8", errors="replace")
+                self.lines = [ln for ln in text.splitlines() if ln.strip()][-400:]
+        except Exception:
+            self.lines = []
 
     def log(self, msg: str) -> None:
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.lines.append(f"[{stamp}] {msg}")
-        if len(self.lines) > 500:
-            self.lines = self.lines[-400:]
+        line = f"[{stamp}] {msg}"
+        with self._lock:
+            self.lines.append(line)
+            if len(self.lines) > 500:
+                self.lines = self.lines[-400:]
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                if self.path.stat().st_size > 512_000:
+                    self.path.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
+            except Exception:
+                pass
 
 
 def db() -> tidal.DB:
@@ -64,8 +85,48 @@ def db() -> tidal.DB:
 def list_logger() -> ListLogger:
     global _list_logger
     if _list_logger is None:
-        _list_logger = ListLogger()
+        _list_logger = ListLogger(tidal.APP_DIR / "web.log")
     return _list_logger
+
+
+def _last_run_status() -> dict[str, Any]:
+    """Latest rotation outcome from SQLite (survives process restarts)."""
+    latest = db().conn.execute(
+        """
+        SELECT status, message, run_time_utc
+        FROM run_history
+        ORDER BY id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if not latest:
+        return {"when": None, "ok": None, "summary": "No rotation runs recorded yet."}
+    when = str(latest["run_time_utc"] or "")
+    prefix = when[:19]
+    batch = db().conn.execute(
+        """
+        SELECT status, message FROM run_history
+        WHERE substr(run_time_utc, 1, 19) = ?
+        ORDER BY id DESC
+        """,
+        (prefix,),
+    ).fetchall()
+    if not batch:
+        batch = [latest]
+    fail_msgs = [
+        str(r["message"] or r["status"])
+        for r in batch
+        if str(r["status"]) != "success"
+    ]
+    ok_n = sum(1 for r in batch if str(r["status"]) == "success")
+    fail_n = len(batch) - ok_n
+    if fail_n:
+        summary = f"Failed {fail_n}/{len(batch)} playlist(s): {fail_msgs[0]}"
+        ok = False
+    else:
+        summary = f"Succeeded for {ok_n} playlist(s)."
+        ok = True
+    return {"when": when, "ok": ok, "summary": summary}
 
 
 def get_tidal() -> tidal.TidalClient:
@@ -276,10 +337,12 @@ def create_app() -> FastAPI:
 
     @app.get("/log")
     async def log_feed() -> JSONResponse:
+        last = _last_run_status()
         return JSONResponse(
             {
                 "lines": list(list_logger().lines[-80:]),
                 "job_running": _job_is_running(),
+                "last_run": last,
             }
         )
 
@@ -332,6 +395,7 @@ def create_app() -> FastAPI:
                 "logged_in": bool(token),
                 "job_running": _job_is_running(),
                 "app_version": APP_VERSION,
+                "last_run": _last_run_status(),
                 "err": err,
                 "ok": ok,
             },

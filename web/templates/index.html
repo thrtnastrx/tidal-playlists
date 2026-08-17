@@ -43,6 +43,7 @@
     button:disabled { opacity: 0.55; cursor: not-allowed; }
     .msg-err { background: #5c2b29; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
     .msg-ok { background: #1e3a2f; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
+    .msg-info { background: #2b3a5c; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
     pre.log {
       background: #0d1117; padding: 0.75rem; border-radius: 6px; font-size: 0.75rem;
       overflow: auto; max-height: 280px; white-space: pre-wrap; word-break: break-word;
@@ -61,6 +62,11 @@
   {% if ok %}
   <div class="msg-ok">{{ ok }}</div>
   {% endif %}
+  <div id="last-run-banner"
+       class="{% if last_run.ok %}msg-ok{% elif last_run.ok is none %}msg-info{% else %}msg-err{% endif %}"
+       {% if not last_run.when and last_run.ok is none %}hidden{% endif %}>
+    {% if last_run.when %}Last run {{ last_run.when }}: {{ last_run.summary }}{% else %}{{ last_run.summary }}{% endif %}
+  </div>
 
   <details class="pane" data-pane="settings" open>
   <summary><h2>API settings</h2></summary>
@@ -244,7 +250,26 @@
       var hint = document.getElementById("run-now-hint");
       var lastText = "";
       var running = {{ "true" if job_running else "false" }};
-      var paneKey = "tidal-rotator-panes";
+      var lastRunEl = document.getElementById("last-run-banner");
+
+      function setLastRun(info, jobRunning) {
+        if (!lastRunEl || !info) return;
+        if (jobRunning) {
+          lastRunEl.hidden = false;
+          lastRunEl.className = "msg-info";
+          lastRunEl.textContent = "Rotation in progress — watch the log below. This can take several minutes for My Collection.";
+          return;
+        }
+        if (!info.when && info.ok == null) {
+          lastRunEl.hidden = true;
+          return;
+        }
+        lastRunEl.hidden = false;
+        lastRunEl.className = info.ok ? "msg-ok" : "msg-err";
+        lastRunEl.textContent = info.when
+          ? ("Last run " + info.when + ": " + (info.summary || ""))
+          : (info.summary || "");
+      }
 
       try {
         var saved = JSON.parse(localStorage.getItem(paneKey) || "{}");
@@ -285,6 +310,7 @@
           .then(function (data) {
             renderLog(data.lines);
             setRunning(data.job_running);
+            setLastRun(data.last_run, data.job_running);
           })
           .catch(function () {});
       }
