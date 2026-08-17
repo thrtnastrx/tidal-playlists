@@ -318,34 +318,14 @@ class DB:
 
     def replace_collection_cache(self, tracks: Sequence[dict]) -> None:
         now = utcnow().isoformat()
+        by_id: dict[str, dict] = {}
+        for track in tracks:
+            tid = str(track.get("id") or "").strip()
+            if tid:
+                by_id[tid] = track
         cur = self.conn.cursor()
         cur.execute("DELETE FROM collection_cache")
-        for track in tracks:
-            tid = str(track.get("id") or "").strip()
-            if not tid:
-                continue
-            cur.execute(
-                """
-                INSERT INTO collection_cache(track_id, track_name, artist_name, added_at, updated_utc)
-                VALUES(?, ?, ?, ?, ?)
-                """,
-                (
-                    tid,
-                    track.get("name") or "",
-                    track.get("artist") or "",
-                    str(track.get("added_at") or ""),
-                    now,
-                ),
-            )
-        self.conn.commit()
-
-    def upsert_collection_cache(self, tracks: Sequence[dict]) -> None:
-        now = utcnow().isoformat()
-        cur = self.conn.cursor()
-        for track in tracks:
-            tid = str(track.get("id") or "").strip()
-            if not tid:
-                continue
+        for tid, track in by_id.items():
             cur.execute(
                 """
                 INSERT INTO collection_cache(track_id, track_name, artist_name, added_at, updated_utc)
@@ -365,7 +345,35 @@ class DB:
                 ),
             )
         self.conn.commit()
-        return {str(r["track_id"]) for r in tracks}
+
+    def upsert_collection_cache(self, tracks: Sequence[dict]) -> None:
+        now = utcnow().isoformat()
+        by_id: dict[str, dict] = {}
+        for track in tracks:
+            tid = str(track.get("id") or "").strip()
+            if tid:
+                by_id[tid] = track
+        cur = self.conn.cursor()
+        for tid, track in by_id.items():
+            cur.execute(
+                """
+                INSERT INTO collection_cache(track_id, track_name, artist_name, added_at, updated_utc)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    track_name=excluded.track_name,
+                    artist_name=excluded.artist_name,
+                    added_at=excluded.added_at,
+                    updated_utc=excluded.updated_utc
+                """,
+                (
+                    tid,
+                    track.get("name") or "",
+                    track.get("artist") or "",
+                    str(track.get("added_at") or ""),
+                    now,
+                ),
+            )
+        self.conn.commit()
 
     def recent_track_ids_union(
         self,
@@ -1364,20 +1372,54 @@ class TidalClient:
 
         extra_sort: dict = {"sort": "-addedAt"} if known_ids else {}
         uid = self._user_resource_id_from_playlists()
+
+        uct_id = None
+        try:
+            uct_id = self._resolve_user_collection_tracks_resource_id(owner_uid=uid)
+        except Exception as exc:
+            self.logger.log(f"userCollectionTracks id lookup failed: {exc}")
+
+        if uct_id:
+            items_path = self.ENDPOINTS["user_collection_tracks_items"].format(id=uct_id)
+            params = {"include": "items", "page[size]": 50, "countryCode": "US", **extra_sort}
+            try:
+                tracks = self._paginate_relationship_items(
+                    items_path,
+                    label="collection",
+                    initial_params=params,
+                    stop_when=stop_when,
+                    stats=stats,
+                )
+                if tracks:
+                    return tracks
+            except Exception as exc:
+                if extra_sort:
+                    self.logger.log(f"Collection fetch with sort=-addedAt failed ({exc}); retrying unsorted.")
+                    tracks = self._paginate_relationship_items(
+                        items_path,
+                        label="collection",
+                        initial_params={"include": "items", "page[size]": 50, "countryCode": "US"},
+                        stats=stats,
+                    )
+                    if tracks:
+                        return tracks
+                else:
+                    self.logger.log(f"GET {items_path}: {exc}")
+
         if uid:
             dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uid)
+            self.logger.log(f"Falling back to deprecated collection path: {dep_path}")
             try:
-                params = {
-                    "countryCode": "US",
-                    "locale": "en-US",
-                    "include": "tracks",
-                    "page[size]": 50,
-                    **extra_sort,
-                }
                 tracks = self._paginate_relationship_items(
                     dep_path,
                     label="collection (userCollections)",
-                    initial_params=params,
+                    initial_params={
+                        "countryCode": "US",
+                        "locale": "en-US",
+                        "include": "tracks",
+                        "page[size]": 50,
+                        **extra_sort,
+                    },
                     stop_when=stop_when,
                     stats=stats,
                 )
@@ -1386,49 +1428,24 @@ class TidalClient:
             except Exception as exc:
                 self.logger.log(f"GET {dep_path} (legacy userCollections): {exc}")
 
-        uct_id = self._resolve_user_collection_tracks_resource_id(owner_uid=uid)
-        items_path = self.ENDPOINTS["user_collection_tracks_items"].format(id=uct_id)
-        params = {"include": "items", "page[size]": 50, "countryCode": "US", **extra_sort}
-        try:
+        if uct_id:
+            dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uct_id)
+            self.logger.log(f"Trying deprecated path for collection tracks: {dep_path}")
             tracks = self._paginate_relationship_items(
-                items_path,
-                label="collection",
-                initial_params=params,
+                dep_path,
+                label="collection (deprecated)",
+                initial_params={
+                    "countryCode": "US",
+                    "locale": "en-US",
+                    "include": "tracks",
+                    "page[size]": 50,
+                    **extra_sort,
+                },
                 stop_when=stop_when,
                 stats=stats,
             )
-            if tracks:
-                return tracks
-        except Exception as exc:
-            if extra_sort:
-                self.logger.log(f"Collection fetch with sort=-addedAt failed ({exc}); retrying unsorted full list.")
-                tracks = self._paginate_relationship_items(
-                    items_path,
-                    label="collection",
-                    initial_params={"include": "items", "page[size]": 50, "countryCode": "US"},
-                    stats=stats,
-                )
-                if tracks:
-                    return tracks
-            else:
-                raise
-
-        dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uct_id)
-        self.logger.log(f"Trying deprecated path for collection tracks: {dep_path}")
-        tracks = self._paginate_relationship_items(
-            dep_path,
-            label="collection (deprecated)",
-            initial_params={
-                "countryCode": "US",
-                "locale": "en-US",
-                "include": "tracks",
-                "page[size]": 50,
-                **extra_sort,
-            },
-            stop_when=stop_when,
-            stats=stats,
-        )
-        return tracks
+            return tracks
+        return []
 
     def get_my_collection_tracks(self) -> List[dict]:
         """
@@ -1492,17 +1509,21 @@ class TidalClient:
             raise RuntimeError(
                 "My Collection returned no tracks. Add favorites in TIDAL or check collection.read scope."
             )
-        self.db.replace_collection_cache(tracks)
-        self.db.set_config(
-            "collection_cache_meta",
-            {
-                "last_full_utc": utcnow().isoformat(),
-                "last_incremental_utc": utcnow().isoformat(),
-                "api_total": stats.get("total"),
-                "cached_count": len(tracks),
-            },
-        )
-        self.logger.log(f"Collection cache stored {len(tracks)} track(s).")
+        try:
+            self.db.replace_collection_cache(tracks)
+            unique_n = len({str(t.get("id") or "") for t in tracks if t.get("id")})
+            self.db.set_config(
+                "collection_cache_meta",
+                {
+                    "last_full_utc": utcnow().isoformat(),
+                    "last_incremental_utc": utcnow().isoformat(),
+                    "api_total": stats.get("total"),
+                    "cached_count": unique_n,
+                },
+            )
+            self.logger.log(f"Collection cache stored {unique_n} unique track(s).")
+        except Exception as exc:
+            self.logger.log(f"Collection cache save failed ({exc}); continuing with fetched tracks.")
         return tracks
 
     def get_playlist_tracks(self, playlist_id: str) -> List[dict]:
@@ -1729,10 +1750,11 @@ class PlaylistEngine:
                         source_tracks, count, exclude_last_n_runs, recent_ids
                     )
                     sel = self.tidal.hydrate_track_metadata(sel)
-                    try:
-                        self.db.upsert_collection_cache(sel)
-                    except Exception:
-                        pass
+                    if source_kind == "collection":
+                        try:
+                            self.db.upsert_collection_cache(sel)
+                        except Exception:
+                            pass
                     combined_preview.extend(sel)
                     ids = [str(t.get("id", "")) for t in sel]
                     self.logger.log(
