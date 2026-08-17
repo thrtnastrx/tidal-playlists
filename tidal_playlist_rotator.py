@@ -993,7 +993,7 @@ class TidalClient:
         if initial_params is not None:
             params: Optional[dict] = dict(initial_params)
         else:
-            params = {"include": "item", "page[size]": 20}
+            params = {"include": "items", "page[size]": 20}
         retries_used = 0
         max_429_retries = 6
         while True:
@@ -1248,7 +1248,7 @@ class TidalClient:
         tracks = self._paginate_relationship_items(
             items_path,
             label="collection",
-            initial_params={"include": "item", "page[size]": 20, "countryCode": "US"},
+            initial_params={"include": "items", "page[size]": 20, "countryCode": "US"},
         )
         if tracks:
             return tracks
@@ -1302,7 +1302,7 @@ class TidalClient:
         while True:
             data = self._with_429_retry(
                 "list playlist items for removal",
-                lambda: self._get(path, params={"include": "item", "page[size]": 20}),
+                lambda: self._get(path, params={"include": "items", "page[size]": 20}),
             )
             rows = self._extract_items_for_removal(data)
             if not rows:
