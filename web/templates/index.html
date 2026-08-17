@@ -225,6 +225,10 @@
       <p class="hint">Example: <code>https://ntfy.sh/my-rotator-alerts</code> — pick a hard-to-guess topic name.</p>
       <label><input type="checkbox" name="push_enabled" {% if notification_settings.get('push_enabled') or notification_settings.get('push_url') %}checked{% endif %}/>
         Use ntfy push (auto-enabled when URL is set)</label>
+      <label for="max_tracks_per_playlist" style="margin-top:0.75rem;">Max tracks listed per playlist in the ntfy message</label>
+      <input id="max_tracks_per_playlist" name="max_tracks_per_playlist" type="number" min="5" max="500"
+        value="{{ notification_settings.get('max_tracks_per_playlist', 50) }}" style="width:6rem;"/>
+      <p class="hint">Messages list artist and title (not track IDs). ntfy truncates very long texts.</p>
       <div class="row" style="margin-top:0.75rem;">
         <button type="submit">Save notification settings</button>
       </div>

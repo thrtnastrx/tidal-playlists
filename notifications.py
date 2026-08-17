@@ -83,23 +83,47 @@ def format_rotation_report(
     summary_line: str,
     max_tracks_per_playlist: int = 50,
 ) -> tuple[str, str]:
-    """Return (subject, plain-text body). Body is one short line — no track dump."""
-    del max_tracks_per_playlist  # kept in the signature for older callers
-    names = [s.playlist_name or s.playlist_id for s in summaries if s.playlist_id or s.playlist_name]
+    """Return (subject, plain-text body) with playlist names and track titles (no UUIDs)."""
     if success:
         subject = f"TIDAL rotator: updated {len(summaries)} playlist(s)"
-        if names:
-            body = f"{summary_line} — {', '.join(names)}"
-        else:
-            body = summary_line
     else:
         subject = "TIDAL rotator: rotation failed"
-        body = summary_line
-        if names:
-            failed = [s.playlist_name or s.playlist_id for s in summaries if s.status != "success"]
-            if failed:
-                body = f"{summary_line} — failed: {', '.join(failed)}"
-    return subject, body.strip()
+
+    lines = [summary_line, ""]
+    cap = max(1, int(max_tracks_per_playlist or 50))
+    if not summaries:
+        lines.append("(No playlist details.)")
+    else:
+        for item in summaries:
+            title = item.playlist_name or item.playlist_id
+            lines.append(f"=== {title} ===")
+            if item.status != "success":
+                lines.append(f"Status: {item.status}")
+            shown = list(item.tracks)[:cap]
+            for tr in shown:
+                name = (tr.get("name") or "").strip()
+                artist = (tr.get("artist") or "").strip()
+                tid = str(tr.get("id") or "").strip()
+                if not name or name == tid:
+                    continue
+                if artist:
+                    lines.append(f"  {artist} — {name}")
+                else:
+                    lines.append(f"  {name}")
+            skipped = sum(
+                1
+                for tr in shown
+                if not (tr.get("name") or "").strip()
+                or str(tr.get("name") or "").strip() == str(tr.get("id") or "").strip()
+            )
+            extra = len(item.tracks) - len(shown)
+            if extra > 0:
+                lines.append(f"  … and {extra} more")
+            elif skipped and skipped == len(shown):
+                lines.append("  (titles were not available from TIDAL)")
+            lines.append("")
+
+    return subject, "\n".join(lines).strip()
 
 
 def send_rotation_notifications(

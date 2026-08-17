@@ -543,6 +543,7 @@ class TidalClient:
         "user_collection_tracks_catalog": "/userCollectionTracks",
         "user_collection_tracks_items": "/userCollectionTracks/{id}/relationships/items",
         "user_collections_tracks": "/userCollections/{id}/relationships/tracks",
+        "catalog_tracks": "/tracks",
     }
 
     def __init__(self, db: DB, logger: Any):
@@ -1576,6 +1577,71 @@ class TidalClient:
 
         self.logger.log("Playlist update finished.")
 
+    def hydrate_track_metadata(self, tracks: Sequence[dict]) -> List[dict]:
+        """Fill title/artist via GET /tracks when collection items only have ids."""
+        out = [dict(t) for t in tracks]
+        by_id: dict[str, dict] = {}
+        for t in out:
+            tid = str(t.get("id") or "").strip()
+            if tid:
+                by_id[tid] = t
+        missing = [
+            tid
+            for tid, t in by_id.items()
+            if not str(t.get("name") or "").strip() or str(t.get("name") or "").strip() == tid
+        ]
+        if not missing:
+            return out
+        self.logger.log(f"Looking up titles for {len(missing)} track(s) via GET /tracks.")
+        for i in range(0, len(missing), 20):
+            chunk = missing[i : i + 20]
+
+            def _fetch(ids: List[str] = list(chunk)) -> dict:
+                return self._get(
+                    self.ENDPOINTS["catalog_tracks"],
+                    params={
+                        "filter[id]": ",".join(ids),
+                        "include": "artists",
+                        "countryCode": "US",
+                    },
+                )
+
+            try:
+                data = self._with_429_retry(f"hydrate tracks {i + 1}-{i + len(chunk)}", _fetch)
+            except Exception as exc:
+                self.logger.log(f"Track title lookup failed: {exc}")
+                continue
+            included: dict[tuple[str, str], dict] = {}
+            for inc in data.get("included") or []:
+                if isinstance(inc, dict) and inc.get("id"):
+                    included[(str(inc.get("type") or ""), str(inc.get("id")))] = inc
+            for row in data.get("data") or []:
+                if not isinstance(row, dict):
+                    continue
+                tid = str(row.get("id") or "").strip()
+                if tid not in by_id:
+                    continue
+                attrs = row.get("attributes") or {}
+                title = str(attrs.get("title") or attrs.get("name") or "").strip()
+                artist = ""
+                rel = ((row.get("relationships") or {}).get("artists") or {}).get("data")
+                refs = rel if isinstance(rel, list) else ([rel] if isinstance(rel, dict) else [])
+                for ref in refs:
+                    if not isinstance(ref, dict):
+                        continue
+                    inc = included.get((str(ref.get("type") or ""), str(ref.get("id") or "")), {})
+                    artist = str((inc.get("attributes") or {}).get("name") or "").strip()
+                    if artist:
+                        break
+                if title:
+                    by_id[tid]["name"] = title
+                if artist:
+                    by_id[tid]["artist"] = artist
+            time.sleep(0.1)
+        named = sum(1 for t in out if str(t.get("name") or "").strip() and str(t.get("name")).strip() != str(t.get("id") or ""))
+        self.logger.log(f"Resolved titles for {named}/{len(out)} selected track(s).")
+        return out
+
 
 class PlaylistEngine:
     def __init__(self, db: DB, tidal: TidalClient, logger: Any):
@@ -1662,6 +1728,11 @@ class PlaylistEngine:
                     sel = self.select_tracks(
                         source_tracks, count, exclude_last_n_runs, recent_ids
                     )
+                    sel = self.tidal.hydrate_track_metadata(sel)
+                    try:
+                        self.db.upsert_collection_cache(sel)
+                    except Exception:
+                        pass
                     combined_preview.extend(sel)
                     ids = [str(t.get("id", "")) for t in sel]
                     self.logger.log(
