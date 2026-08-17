@@ -166,13 +166,13 @@
       </div>
     </form>
     <form method="post" action="/job/run" style="margin-top:0.75rem;">
-      <button type="submit" {% if job_running %}disabled{% endif %}>
+      <button id="run-now-btn" type="submit" {% if job_running %}disabled{% endif %}>
         {% if job_running %}Running…{% else %}Run now{% endif %}
       </button>
     </form>
-    {% if job_running %}
-    <p class="hint">A rotation is in progress. Refresh this page to update the log.</p>
-    {% endif %}
+    <p id="run-now-hint" class="hint" {% if not job_running %}hidden{% endif %}>
+      A rotation is in progress. The log below updates live.
+    </p>
   </div>
 
   <h2>Notifications (ntfy.sh)</h2>
@@ -212,8 +212,48 @@
   </div>
 
   <h2>Log</h2>
-  <pre class="log">{% for line in log_lines %}{{ line }}
+  <pre id="log-view" class="log">{% for line in log_lines %}{{ line }}
 {% endfor %}</pre>
-  <p class="hint"><a href="/">Reload</a> to refresh the log display.</p>
+  <p class="hint">Log updates automatically every couple of seconds.</p>
+  <script>
+    (function () {
+      var logEl = document.getElementById("log-view");
+      var btn = document.getElementById("run-now-btn");
+      var hint = document.getElementById("run-now-hint");
+      var lastText = "";
+      var running = {{ "true" if job_running else "false" }};
+
+      function renderLog(lines) {
+        var text = (lines || []).join("\n");
+        if (text === lastText) return;
+        lastText = text;
+        var nearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+        logEl.textContent = text ? text + "\n" : "";
+        if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      function setRunning(on) {
+        running = !!on;
+        if (btn) {
+          btn.disabled = running;
+          btn.textContent = running ? "Running…" : "Run now";
+        }
+        if (hint) hint.hidden = !running;
+      }
+
+      function poll() {
+        fetch("/log", { cache: "no-store" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            renderLog(data.lines);
+            setRunning(data.job_running);
+          })
+          .catch(function () {});
+      }
+
+      poll();
+      setInterval(poll, 2000);
+    })();
+  </script>
 </body>
 </html>

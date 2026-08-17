@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -272,6 +272,15 @@ def create_app() -> FastAPI:
             _scheduler_started = True
             threading.Thread(target=_scheduler_loop, daemon=True, name="rotation-scheduler").start()
             list_logger().log("Web UI started (scheduler thread active).")
+
+    @app.get("/log")
+    async def log_feed() -> JSONResponse:
+        return JSONResponse(
+            {
+                "lines": list(list_logger().lines[-80:]),
+                "job_running": _job_is_running(),
+            }
+        )
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> Any:
