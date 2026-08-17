@@ -250,6 +250,7 @@
       var hint = document.getElementById("run-now-hint");
       var lastText = "";
       var running = {{ "true" if job_running else "false" }};
+      var paneKey = "tidal-rotator-panes";
       var lastRunEl = document.getElementById("last-run-banner");
 
       function setLastRun(info, jobRunning) {
