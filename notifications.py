@@ -83,38 +83,23 @@ def format_rotation_report(
     summary_line: str,
     max_tracks_per_playlist: int = 50,
 ) -> tuple[str, str]:
-    """Return (subject, plain-text body)."""
+    """Return (subject, plain-text body). Body is one short line — no track dump."""
+    del max_tracks_per_playlist  # kept in the signature for older callers
+    names = [s.playlist_name or s.playlist_id for s in summaries if s.playlist_id or s.playlist_name]
     if success:
         subject = f"TIDAL rotator: updated {len(summaries)} playlist(s)"
+        if names:
+            body = f"{summary_line} — {', '.join(names)}"
+        else:
+            body = summary_line
     else:
         subject = "TIDAL rotator: rotation failed"
-
-    lines = [summary_line, ""]
-    if not summaries:
-        lines.append("(No playlist details.)")
-    else:
-        for item in summaries:
-            title = item.playlist_name or item.playlist_id
-            lines.append(f"=== {title} ===")
-            lines.append(f"ID: {item.playlist_id}")
-            lines.append(f"Status: {item.status}")
-            lines.append(f"Tracks ({len(item.tracks)}):")
-            cap = max(1, int(max_tracks_per_playlist))
-            shown = item.tracks[:cap]
-            for i, tr in enumerate(shown, 1):
-                name = (tr.get("name") or "").strip() or "(unknown)"
-                artist = (tr.get("artist") or "").strip()
-                tid = tr.get("id", "")
-                if artist:
-                    lines.append(f"  {i}. {artist} — {name} [{tid}]")
-                else:
-                    lines.append(f"  {i}. {name} [{tid}]")
-            extra = len(item.tracks) - len(shown)
-            if extra > 0:
-                lines.append(f"  … and {extra} more track(s)")
-            lines.append("")
-
-    return subject, "\n".join(lines).strip()
+        body = summary_line
+        if names:
+            failed = [s.playlist_name or s.playlist_id for s in summaries if s.status != "success"]
+            if failed:
+                body = f"{summary_line} — failed: {', '.join(failed)}"
+    return subject, body.strip()
 
 
 def send_rotation_notifications(
