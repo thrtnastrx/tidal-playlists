@@ -1040,6 +1040,8 @@ class TidalClient:
                 params = next_params
             page += 1
             retries_used = 0
+            # Soft throttle — large My Collection fetches hit 429 without a short pause.
+            time.sleep(0.15)
         return all_tracks
 
     def _oauth_scope_hint_for_collection(self) -> str:
@@ -1327,14 +1329,13 @@ class TidalClient:
 
         ids = [str(x).strip() for x in track_ids if str(x).strip()]
         self.logger.log(f"Adding {len(ids)} track(s) (POST /relationships/items, up to 20 per request).")
-        # OpenAPI requires meta.positionBefore to be a valid UUID (not empty). Use the playlist id as
-        # the positional anchor for adds (including empty playlist / append); same pattern as TIDAL tooling.
-        position_before = str(playlist_id).strip()
+        # Current OpenAPI accepts appends as {"data":[{"type":"tracks","id":...}]} with no meta.
+        # meta.positionBefore must be an existing playlist *item* UUID (not the playlist id);
+        # sending the playlist UUID returns 400 "Invalid request".
         for i in range(0, len(ids), 20):
             chunk = ids[i : i + 20]
             payload = {
                 "data": [{"type": "tracks", "id": tid} for tid in chunk],
-                "meta": {"positionBefore": position_before},
             }
             pl = payload
             self._with_429_retry(
@@ -1419,6 +1420,7 @@ class PlaylistEngine:
 
             self.logger.log(f"Fetched {len(source_tracks)} source tracks.")
 
+            failures: List[str] = []
             for tgt in tgts:
                 sel: List[dict] = []
                 try:
@@ -1442,7 +1444,6 @@ class PlaylistEngine:
                         PlaylistRunSummary(playlist_id=tgt, playlist_name="", tracks=list(sel))
                     )
                 except Exception as exc:
-                    self.last_selected_tracks = combined_preview
                     msg = str(exc)
                     self.db.save_run(src_key, tgt, sel, "failed", msg)
                     self.last_run_summaries.append(
@@ -1454,9 +1455,18 @@ class PlaylistEngine:
                         )
                     )
                     self.logger.log(f"Rotation failed on target {tgt}: {msg}")
-                    return False, msg
+                    failures.append(f"{tgt}: {msg}")
 
             self.last_selected_tracks = combined_preview
+            if failures:
+                ok_n = len(tgts) - len(failures)
+                msg = (
+                    f"Updated {ok_n}/{len(tgts)} playlist(s); "
+                    f"{len(failures)} failed: {'; '.join(failures)}"
+                )
+                self.logger.log(msg)
+                return False, msg
+
             msg = f"Updated {len(tgts)} playlist(s) with up to {count} track(s) each (independent random picks)."
             self.logger.log(msg)
             return True, msg
