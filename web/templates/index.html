@@ -10,8 +10,21 @@
     :root { font-family: system-ui, sans-serif; background: #1a1d23; color: #e8eaed; }
     body { max-width: 960px; margin: 0 auto; padding: 1rem 1.25rem 3rem; }
     h1 { font-size: 1.35rem; font-weight: 600; }
-    h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; color: #9aa0a6; }
+    h2 { font-size: 1rem; margin: 0; color: #9aa0a6; display: inline; font-weight: 600; }
     a { color: #8ab4f8; }
+    details.pane { margin: 1.35rem 0 0; }
+    details.pane > summary {
+      list-style: none; cursor: pointer; user-select: none;
+      display: flex; align-items: center; gap: 0.4rem;
+    }
+    details.pane > summary::-webkit-details-marker { display: none; }
+    details.pane > summary::before {
+      content: ""; width: 0.45rem; height: 0.45rem;
+      border-right: 2px solid #8ab4f8; border-bottom: 2px solid #8ab4f8;
+      transform: rotate(-45deg); transition: transform 0.15s ease;
+      flex: 0 0 auto;
+    }
+    details.pane[open] > summary::before { transform: rotate(45deg); }
     .card { background: #252830; border-radius: 8px; padding: 1rem 1.25rem; margin: 0.75rem 0; }
     label { display: block; margin: 0.35rem 0 0.15rem; font-size: 0.85rem; color: #bdc1c6; }
     input[type=text], input[type=password], input[type=number], select, textarea {
@@ -48,7 +61,8 @@
   <div class="msg-ok">{{ ok }}</div>
   {% endif %}
 
-  <h2>API settings</h2>
+  <details class="pane" data-pane="settings" open>
+  <summary><h2>API settings</h2></summary>
   <div class="card">
     <form method="post" action="/settings/save">
       <label for="client_id">Client ID</label>
@@ -78,8 +92,10 @@
       </div>
     </form>
   </div>
+  </details>
 
-  <h2>Rotation job</h2>
+  <details class="pane" data-pane="job" open>
+  <summary><h2>Rotation job</h2></summary>
   {% if not playlists %}
   <p class="hint" style="margin-bottom:0.75rem;">No playlists loaded yet — <strong>log in</strong> and open
     <a href="/playlists/refresh">Refresh playlist list</a>, then reload this page.</p>
@@ -174,8 +190,10 @@
       A rotation is in progress. The log below updates live.
     </p>
   </div>
+  </details>
 
-  <h2>Notifications (ntfy.sh)</h2>
+  <details class="pane" data-pane="notifications" open>
+  <summary><h2>Notifications (ntfy.sh)</h2></summary>
   <div class="card">
     <p class="hint">Push alerts after a rotation run. Subscribe on your phone with the
       <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> app using the same topic URL.
@@ -210,11 +228,14 @@
       <span class="hint">Uses saved URL; check Log for HTTP result.</span>
     </form>
   </div>
+  </details>
 
-  <h2>Log</h2>
+  <details class="pane" data-pane="log" open>
+  <summary><h2>Log</h2></summary>
   <pre id="log-view" class="log">{% for line in log_lines %}{{ line }}
 {% endfor %}</pre>
   <p class="hint">Log updates automatically every couple of seconds.</p>
+  </details>
   <script>
     (function () {
       var logEl = document.getElementById("log-view");
@@ -222,6 +243,22 @@
       var hint = document.getElementById("run-now-hint");
       var lastText = "";
       var running = {{ "true" if job_running else "false" }};
+      var paneKey = "tidal-rotator-panes";
+
+      try {
+        var saved = JSON.parse(localStorage.getItem(paneKey) || "{}");
+        document.querySelectorAll("details.pane[data-pane]").forEach(function (el) {
+          var id = el.getAttribute("data-pane");
+          if (Object.prototype.hasOwnProperty.call(saved, id)) el.open = !!saved[id];
+          el.addEventListener("toggle", function () {
+            var st = {};
+            document.querySelectorAll("details.pane[data-pane]").forEach(function (p) {
+              st[p.getAttribute("data-pane")] = p.open;
+            });
+            localStorage.setItem(paneKey, JSON.stringify(st));
+          });
+        });
+      } catch (e) {}
 
       function renderLog(lines) {
         var text = (lines || []).join("\n");
