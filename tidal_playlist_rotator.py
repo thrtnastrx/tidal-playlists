@@ -73,6 +73,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from version import __version__ as APP_VERSION
+
 APP_NAME = "TIDAL Playlist Rotator"
 APP_DIR = Path.home() / ".tidal_playlist_rotator"
 DB_PATH = APP_DIR / "app.db"
@@ -1485,7 +1487,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         APP_DIR.mkdir(parents=True, exist_ok=True)
         self.db = DB(DB_PATH)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.resize(980, 700)
 
         self.log_widget = QPlainTextEdit()

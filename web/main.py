@@ -25,6 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 import tidal_playlist_rotator as tidal
 import notifications as notify
+from version import __version__ as APP_VERSION
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -330,6 +331,7 @@ def create_app() -> FastAPI:
                 "default_scope": os.environ.get("TIDAL_DEFAULT_SCOPE", "").strip() or tidal.DEFAULT_SCOPE,
                 "logged_in": bool(token),
                 "job_running": _job_is_running(),
+                "app_version": APP_VERSION,
                 "err": err,
                 "ok": ok,
             },

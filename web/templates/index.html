@@ -10,6 +10,7 @@
     :root { font-family: system-ui, sans-serif; background: #1a1d23; color: #e8eaed; }
     body { max-width: 960px; margin: 0 auto; padding: 1rem 1.25rem 3rem; }
     h1 { font-size: 1.35rem; font-weight: 600; }
+    .version { font-size: 0.85rem; font-weight: 500; color: #9aa0a6; margin-left: 0.35rem; }
     h2 { font-size: 1rem; margin: 0; color: #9aa0a6; display: inline; font-weight: 600; }
     a { color: #8ab4f8; }
     details.pane { margin: 1.35rem 0 0; }
@@ -50,7 +51,7 @@
   </style>
 </head>
 <body>
-  <h1>TIDAL Playlist Rotator</h1>
+  <h1>TIDAL Playlist Rotator <span class="version">v{{ app_version }}</span></h1>
   <p class="hint">Use the same SQLite data as the desktop/VNC app. Set <strong>Redirect URI</strong> to
     <code>http://&lt;host&gt;:8080/auth/callback</code> here and in <a href="https://developer.tidal.com" target="_blank" rel="noopener">developer.tidal.com</a>.</p>
 

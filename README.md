@@ -151,6 +151,7 @@ After a successful run, notifications (if enabled) list each target playlist and
 ```
 tidal_playlist_rotator.py   # Main PySide6 application
 notifications.py            # Email / push notification helpers
+version.py                  # App version (__version__) — bump when shipping changes
 web/                        # Optional FastAPI browser UI
 Dockerfile                  # Qt + VNC container
 Dockerfile.web              # Browser UI container
@@ -160,6 +161,23 @@ docker-compose.host-x11.yml # Optional host X11 override
 requirements.txt            # Qt app dependencies
 requirements-web.txt        # Web UI dependencies
 ```
+
+## Versioning
+
+The app version lives in `version.py` (`__version__`, semver like `1.0.0`). It appears on the web UI header and in the desktop window title. Bump it when you ship a meaningful change (patch for fixes, minor for features, major for breaking changes).
+
+## Pushing changes to GitHub
+
+From the repo root (`tidal-playlists` on `main`):
+
+```bash
+git status
+git add -A
+git commit -m "Describe why you made the change."
+git push origin main
+```
+
+Repo URL: https://github.com/thrtnastrx/tidal-playlists
 
 ## Troubleshooting
 
