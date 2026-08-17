@@ -86,6 +86,8 @@ DEFAULT_SCOPE = (
 )
 # Stored in run_history when source is My Collection (favorited tracks), not a playlist UUID.
 SOURCE_COLLECTION_SENTINEL = "__my_collection_tracks__"
+# Re-download the whole My Collection at least this often so unfavorites drop out of the cache.
+COLLECTION_CACHE_FULL_DAYS = 7
 
 
 def _parse_oauth_callback_query(path: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -194,6 +196,14 @@ class DB:
                 artist_name TEXT,
                 FOREIGN KEY(run_id) REFERENCES run_history(id)
             );
+
+            CREATE TABLE IF NOT EXISTS collection_cache (
+                track_id TEXT PRIMARY KEY,
+                track_name TEXT,
+                artist_name TEXT,
+                added_at TEXT,
+                updated_utc TEXT NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -286,6 +296,75 @@ class DB:
             f"SELECT track_id FROM run_tracks WHERE run_id IN ({placeholders})",
             run_ids,
         ).fetchall()
+        return {str(t["track_id"]) for t in tracks if t["track_id"]}
+
+    def load_collection_cache(self) -> List[dict]:
+        rows = self.conn.execute(
+            """
+            SELECT track_id, track_name, artist_name, added_at
+            FROM collection_cache
+            ORDER BY added_at DESC
+            """
+        ).fetchall()
+        return [
+            {
+                "id": str(r["track_id"]),
+                "name": r["track_name"] or "",
+                "artist": r["artist_name"] or "",
+                "added_at": r["added_at"] or "",
+            }
+            for r in rows
+        ]
+
+    def replace_collection_cache(self, tracks: Sequence[dict]) -> None:
+        now = utcnow().isoformat()
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM collection_cache")
+        for track in tracks:
+            tid = str(track.get("id") or "").strip()
+            if not tid:
+                continue
+            cur.execute(
+                """
+                INSERT INTO collection_cache(track_id, track_name, artist_name, added_at, updated_utc)
+                VALUES(?, ?, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    track.get("name") or "",
+                    track.get("artist") or "",
+                    str(track.get("added_at") or ""),
+                    now,
+                ),
+            )
+        self.conn.commit()
+
+    def upsert_collection_cache(self, tracks: Sequence[dict]) -> None:
+        now = utcnow().isoformat()
+        cur = self.conn.cursor()
+        for track in tracks:
+            tid = str(track.get("id") or "").strip()
+            if not tid:
+                continue
+            cur.execute(
+                """
+                INSERT INTO collection_cache(track_id, track_name, artist_name, added_at, updated_utc)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    track_name=excluded.track_name,
+                    artist_name=excluded.artist_name,
+                    added_at=excluded.added_at,
+                    updated_utc=excluded.updated_utc
+                """,
+                (
+                    tid,
+                    track.get("name") or "",
+                    track.get("artist") or "",
+                    str(track.get("added_at") or ""),
+                    now,
+                ),
+            )
+        self.conn.commit()
         return {str(r["track_id"]) for r in tracks}
 
     def recent_track_ids_union(
@@ -917,6 +996,17 @@ class TidalClient:
                     if not artist_name:
                         artist_name = inc_attrs.get("artistName", "")
 
+            inc = included_by_key.get((item_type, track_id), {})
+            inc_attrs = inc.get("attributes", {}) or {}
+            if not track_name:
+                track_name = inc_attrs.get("title", inc_attrs.get("name", "")) or ""
+            if not artist_name:
+                artists = inc_attrs.get("artists") or []
+                if artists and isinstance(artists, list) and isinstance(artists[0], dict):
+                    artist_name = artists[0].get("name", "")
+            if not artist_name:
+                artist_name = inc_attrs.get("artistName", "")
+
             if not artist_name:
                 artists = attrs.get("artists") or []
                 if artists and isinstance(artists, list) and isinstance(artists[0], dict):
@@ -924,12 +1014,18 @@ class TidalClient:
             if not artist_name:
                 artist_name = attrs.get("artistName", "")
 
+            added_at = ""
+            meta = item.get("meta") or {}
+            if isinstance(meta, dict):
+                added_at = str(meta.get("addedAt") or attrs.get("addedAt") or inc_attrs.get("addedAt") or "")
+
             if track_id:
                 tracks.append(
                     {
                         "id": track_id,
                         "name": track_name,
                         "artist": artist_name,
+                        "added_at": added_at,
                     }
                 )
         return tracks
@@ -988,6 +1084,8 @@ class TidalClient:
         path: str,
         label: str = "items",
         initial_params: Optional[dict] = None,
+        stop_when: Optional[Any] = None,
+        stats: Optional[dict] = None,
     ) -> List[dict]:
         """GET JSON:API relationship pages (playlist items, user collection items, …)."""
         all_tracks: List[dict] = []
@@ -1026,10 +1124,19 @@ class TidalClient:
                 raise
             page_tracks = self._extract_tracks(data)
             all_tracks.extend(page_tracks)
+            if stats is not None:
+                meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                links_meta = ((data.get("links") or {}).get("meta") or {}) if isinstance(data.get("links"), dict) else {}
+                total = meta.get("total", links_meta.get("total"))
+                if total is not None:
+                    stats["total"] = total
             self.logger.log(
                 f"Fetched {label} page {page} from {path}: {len(page_tracks)} tracks "
                 f"(page[size]={params.get('page[size]', 'default')})."
             )
+            if callable(stop_when) and stop_when(page_tracks):
+                self.logger.log(f"Stopped {label} paging after {page} page(s) (reached cached tracks).")
+                break
             next_params = self._next_params_from_links(data.get("links"))
             if not next_params:
                 break
@@ -1223,24 +1330,55 @@ class TidalClient:
             "user-owned playlist. If you have no playlists, create one or add user.read and re-login."
         )
 
-    def get_my_collection_tracks(self) -> List[dict]:
+    def _collection_cache_needs_full_refresh(self, cached: Sequence[dict]) -> bool:
+        if not cached:
+            return True
+        meta = self.db.get_config("collection_cache_meta", {}) or {}
+        last_full = str(meta.get("last_full_utc") or "")
+        if not last_full:
+            return True
+        try:
+            last_dt = datetime.fromisoformat(last_full.replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            return utcnow() - last_dt >= timedelta(days=COLLECTION_CACHE_FULL_DAYS)
+        except Exception:
+            return True
+
+    def _fetch_collection_tracks_from_api(
+        self,
+        *,
+        known_ids: Optional[set[str]] = None,
+        stats: Optional[dict] = None,
+    ) -> List[dict]:
         """
-        Tracks from the user's My Collection (favorited/saved tracks).
-        Requires collection.read (and re-login after enabling it in the developer portal).
+        Download My Collection from TIDAL.
+
+        When known_ids is set, pages newest-first and stops after reaching a cached track.
         """
+        stop_when = None
+        if known_ids:
+            def stop_when(page_tracks: List[dict], ids: set[str] = known_ids) -> bool:
+                return any(str(t.get("id") or "") in ids for t in page_tracks)
+
+        extra_sort: dict = {"sort": "-addedAt"} if known_ids else {}
         uid = self._user_resource_id_from_playlists()
         if uid:
             dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uid)
             try:
+                params = {
+                    "countryCode": "US",
+                    "locale": "en-US",
+                    "include": "tracks",
+                    "page[size]": 50,
+                    **extra_sort,
+                }
                 tracks = self._paginate_relationship_items(
                     dep_path,
                     label="collection (userCollections)",
-                    initial_params={
-                        "countryCode": "US",
-                        "locale": "en-US",
-                        "include": "tracks",
-                        "page[size]": 50,
-                    },
+                    initial_params=params,
+                    stop_when=stop_when,
+                    stats=stats,
                 )
                 if tracks:
                     return tracks
@@ -1249,13 +1387,30 @@ class TidalClient:
 
         uct_id = self._resolve_user_collection_tracks_resource_id(owner_uid=uid)
         items_path = self.ENDPOINTS["user_collection_tracks_items"].format(id=uct_id)
-        tracks = self._paginate_relationship_items(
-            items_path,
-            label="collection",
-            initial_params={"include": "items", "page[size]": 20, "countryCode": "US"},
-        )
-        if tracks:
-            return tracks
+        params = {"include": "items", "page[size]": 50, "countryCode": "US", **extra_sort}
+        try:
+            tracks = self._paginate_relationship_items(
+                items_path,
+                label="collection",
+                initial_params=params,
+                stop_when=stop_when,
+                stats=stats,
+            )
+            if tracks:
+                return tracks
+        except Exception as exc:
+            if extra_sort:
+                self.logger.log(f"Collection fetch with sort=-addedAt failed ({exc}); retrying unsorted full list.")
+                tracks = self._paginate_relationship_items(
+                    items_path,
+                    label="collection",
+                    initial_params={"include": "items", "page[size]": 50, "countryCode": "US"},
+                    stats=stats,
+                )
+                if tracks:
+                    return tracks
+            else:
+                raise
 
         dep_path = self.ENDPOINTS["user_collections_tracks"].format(id=uct_id)
         self.logger.log(f"Trying deprecated path for collection tracks: {dep_path}")
@@ -1267,14 +1422,87 @@ class TidalClient:
                 "locale": "en-US",
                 "include": "tracks",
                 "page[size]": 50,
+                **extra_sort,
+            },
+            stop_when=stop_when,
+            stats=stats,
+        )
+        return tracks
+
+    def get_my_collection_tracks(self) -> List[dict]:
+        """
+        Tracks from the user's My Collection (favorited/saved tracks).
+
+        After the first full download, later runs only page newest favorites until they
+        hit the cached set. A full refresh runs at least every COLLECTION_CACHE_FULL_DAYS
+        (and whenever the API total disagrees with the cache) so unfavorites drop out.
+        """
+        cached = self.db.load_collection_cache()
+        meta = self.db.get_config("collection_cache_meta", {}) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+
+        if cached and not self._collection_cache_needs_full_refresh(cached):
+            self.logger.log(
+                f"Collection cache: {len(cached)} track(s); checking TIDAL for newly added favorites."
+            )
+            stats: dict = {}
+            known = {str(t.get("id") or "") for t in cached if t.get("id")}
+            try:
+                fresh = self._fetch_collection_tracks_from_api(known_ids=known, stats=stats)
+            except Exception as exc:
+                self.logger.log(f"Incremental collection update failed ({exc}); using cache.")
+                return list(cached)
+            new = [t for t in fresh if str(t.get("id") or "") not in known]
+            if new:
+                self.db.upsert_collection_cache(new)
+                self.logger.log(f"Collection cache: added {len(new)} new track(s).")
+            else:
+                self.logger.log("Collection cache: no new favorites since last sync.")
+            merged = self.db.load_collection_cache()
+            api_total = stats.get("total")
+            try:
+                api_total_n = int(api_total) if api_total is not None else None
+            except (TypeError, ValueError):
+                api_total_n = None
+            if api_total_n is not None and api_total_n != len(merged):
+                self.logger.log(
+                    f"Collection cache size {len(merged)} != API total {api_total_n}; "
+                    "doing a full refresh so removals are applied."
+                )
+            else:
+                meta.update(
+                    {
+                        "last_incremental_utc": utcnow().isoformat(),
+                        "api_total": api_total_n,
+                        "cached_count": len(merged),
+                    }
+                )
+                self.db.set_config("collection_cache_meta", meta)
+                return merged
+
+        self.logger.log("Fetching full My Collection from TIDAL (saved locally for later runs).")
+        stats = {}
+        tracks = self._fetch_collection_tracks_from_api(stats=stats)
+        if not tracks and cached:
+            self.logger.log("Full collection fetch returned empty; keeping existing cache.")
+            return list(cached)
+        if not tracks:
+            raise RuntimeError(
+                "My Collection returned no tracks. Add favorites in TIDAL or check collection.read scope."
+            )
+        self.db.replace_collection_cache(tracks)
+        self.db.set_config(
+            "collection_cache_meta",
+            {
+                "last_full_utc": utcnow().isoformat(),
+                "last_incremental_utc": utcnow().isoformat(),
+                "api_total": stats.get("total"),
+                "cached_count": len(tracks),
             },
         )
-        if tracks:
-            return tracks
-
-        raise RuntimeError(
-            "My Collection returned no tracks. Add favorites in TIDAL or check collection.read scope."
-        )
+        self.logger.log(f"Collection cache stored {len(tracks)} track(s).")
+        return tracks
 
     def get_playlist_tracks(self, playlist_id: str) -> List[dict]:
         candidate_paths = [

@@ -131,7 +131,8 @@
       </div>
 
       <div id="source_collection_note" style="display:none;">
-        <p class="hint">Tracks will be pulled from your <strong>My Collection</strong> (favorited tracks). Requires <code>collection.read</code> in scope.</p>
+        <p class="hint">Tracks will be pulled from your <strong>My Collection</strong> (favorited tracks). Requires <code>collection.read</code> in scope.
+          The first run downloads the full collection and stores it locally; later runs only fetch newly added favorites (a full refresh still happens about weekly so removals are picked up).</p>
       </div>
 
       <label for="target_ids" style="margin-top:1rem;">Target playlists (destinations)</label>

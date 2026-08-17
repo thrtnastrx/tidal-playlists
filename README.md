@@ -6,7 +6,7 @@ PySide6 desktop app (plus an optional browser UI) that picks random tracks from 
 
 ## What it does
 
-- **Source:** a playlist you own, or **My Collection** (favorited/saved tracks via `userCollectionTracks`).
+- **Source:** a playlist you own, or **My Collection** (favorited/saved tracks via `userCollectionTracks`). My Collection is cached locally after the first full download; later runs only page newest favorites until they hit the cache. A full refresh runs at least weekly so unfavorites drop out.
 - **Targets:** check **one or more** playlists; each target gets its **own** random pick every run (not the same list copied to every playlist).
 - **Repeat avoidance:** optionally skip tracks that appeared in recent successful runs for that target (stored in local SQLite history).
 - **Scheduler:** while the app is running, run the job every N hours when **Enable auto-refresh** is on.
