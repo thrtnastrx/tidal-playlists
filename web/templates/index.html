@@ -26,6 +26,7 @@
       font-size: 0.9rem;
     }
     button.secondary { background: #3c4043; color: #e8eaed; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     .msg-err { background: #5c2b29; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
     .msg-ok { background: #1e3a2f; padding: 0.6rem 0.9rem; border-radius: 6px; margin: 0.5rem 0; }
     pre.log {
@@ -165,8 +166,13 @@
       </div>
     </form>
     <form method="post" action="/job/run" style="margin-top:0.75rem;">
-      <button type="submit">Run now</button>
+      <button type="submit" {% if job_running %}disabled{% endif %}>
+        {% if job_running %}Running…{% else %}Run now{% endif %}
+      </button>
     </form>
+    {% if job_running %}
+    <p class="hint">A rotation is in progress. Refresh this page to update the log.</p>
+    {% endif %}
   </div>
 
   <h2>Notifications (ntfy.sh)</h2>

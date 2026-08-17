@@ -37,6 +37,7 @@ _list_logger: Optional["ListLogger"] = None
 _tidal: Optional[tidal.TidalClient] = None
 _engine: Optional[tidal.PlaylistEngine] = None
 _scheduler_started = False
+_job_lock = threading.Lock()
 
 
 class ListLogger:
@@ -131,6 +132,44 @@ def _run_job_now() -> tuple[bool, str]:
     )
 
 
+def _job_is_running() -> bool:
+    return _job_lock.locked()
+
+
+def _execute_job_and_notify() -> None:
+    try:
+        ok, msg = _run_job_now()
+        job = db().get_config("rotation_job", {}) or {}
+        if not isinstance(job, dict):
+            job = {}
+        job["last_run_utc"] = tidal.utcnow().isoformat()
+        db().set_config("rotation_job", job)
+        list_logger().log(msg if ok else f"Run failed: {msg}")
+        _send_run_notifications(ok, msg)
+    except Exception as exc:
+        list_logger().log(f"Run failed: {exc}")
+        try:
+            _send_run_notifications(False, str(exc))
+        except Exception:
+            pass
+
+
+def _try_start_job(reason: str) -> bool:
+    """Start a background rotation. Returns False if one is already running."""
+    if not _job_lock.acquire(blocking=False):
+        return False
+
+    def _worker() -> None:
+        try:
+            list_logger().log(reason)
+            _execute_job_and_notify()
+        finally:
+            _job_lock.release()
+
+    threading.Thread(target=_worker, daemon=True, name="rotation-run").start()
+    return True
+
+
 def _summaries_with_playlist_names() -> list[notify.PlaylistRunSummary]:
     names: dict[str, str] = {}
     try:
@@ -197,12 +236,8 @@ def _scheduler_loop() -> None:
                 last_dt = datetime.fromisoformat(last_run)
                 due = tidal.utcnow() >= last_dt + timedelta(hours=interval_hours)
             if due:
-                list_logger().log("Scheduled rotation is due; running job.")
-                ok, msg = _run_job_now()
-                job["last_run_utc"] = tidal.utcnow().isoformat()
-                db().set_config("rotation_job", job)
-                list_logger().log(msg if ok else f"Scheduled run failed: {msg}")
-                _send_run_notifications(ok, msg)
+                if not _try_start_job("Scheduled rotation is due; running job."):
+                    list_logger().log("Scheduled rotation skipped; a run is already in progress.")
         except Exception as exc:
             list_logger().log(f"Scheduler error: {exc}")
 
@@ -285,6 +320,7 @@ def create_app() -> FastAPI:
                 or tidal.DEFAULT_REDIRECT_URI,
                 "default_scope": os.environ.get("TIDAL_DEFAULT_SCOPE", "").strip() or tidal.DEFAULT_SCOPE,
                 "logged_in": bool(token),
+                "job_running": _job_is_running(),
                 "err": err,
                 "ok": ok,
             },
@@ -445,17 +481,18 @@ def create_app() -> FastAPI:
 
     @app.post("/job/run")
     async def job_run() -> RedirectResponse:
-        try:
-            ok, msg = _run_job_now()
-            job = db().get_config("rotation_job", {})
-            job["last_run_utc"] = tidal.utcnow().isoformat()
-            db().set_config("rotation_job", job)
-            _send_run_notifications(ok, msg)
-            if ok:
-                return RedirectResponse("/?ok=" + urllib.parse.quote(msg), 303)
-            return RedirectResponse("/?err=" + urllib.parse.quote(msg), 303)
-        except Exception as exc:
-            return RedirectResponse("/?err=" + urllib.parse.quote(str(exc)), 303)
+        if _try_start_job("Manual run started."):
+            return RedirectResponse(
+                "/?ok="
+                + urllib.parse.quote(
+                    "Rotation started. My Collection can take several minutes — watch the log below."
+                ),
+                303,
+            )
+        return RedirectResponse(
+            "/?err=" + urllib.parse.quote("A rotation is already running. Watch the log below."),
+            303,
+        )
 
     @app.get("/playlists/refresh")
     async def playlists_refresh() -> RedirectResponse:
