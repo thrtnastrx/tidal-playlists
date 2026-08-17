@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -27,6 +28,8 @@ import notifications as notify
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+STATIC_DIR = BASE_DIR / "static"
+FAVICON_PATH = STATIC_DIR / "favicon.svg"
 
 # --- shared state (single uvicorn worker) ---
 _db: Optional[tidal.DB] = None
@@ -210,6 +213,8 @@ def create_app() -> FastAPI:
         secret = "dev-insecure-change-WEB_SECRET_KEY-in-production-min-32-chars!!"
 
     app = FastAPI(title="TIDAL Playlist Rotator (Web)")
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     # Session cookies are a fallback; OAuth PKCE state is also stored in SQLite so
     # login still works when the browser drops the cookie on return from TIDAL.
     app.add_middleware(
@@ -219,6 +224,11 @@ def create_app() -> FastAPI:
         https_only=False,
         max_age=60 * 60 * 12,
     )
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def favicon() -> FileResponse:
+        return FileResponse(FAVICON_PATH, media_type="image/svg+xml")
 
     @app.on_event("startup")
     def _startup() -> None:
