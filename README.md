@@ -4,6 +4,16 @@ PySide6 desktop app (plus an optional browser UI) that picks random tracks from 
 
 **Repository:** https://github.com/thrtnastrx/tidal-playlists
 
+## Screenshots
+
+Browser UI rotation job: My Collection as the source, one or more target playlists, repeat avoidance, and the scheduler.
+
+![Browser UI rotation job](docs/screenshots/web-rotation-job.png)
+
+Browser UI notifications and live log. The ntfy topic URL is left blank in the screenshot.
+
+![Browser UI ntfy notifications and log](docs/screenshots/web-notifications-log.png)
+
 ## What it does
 
 - **Source:** a playlist you own, or **My Collection** (favorited/saved tracks via `userCollectionTracks`). My Collection is cached locally after the first full download; later runs only page newest favorites until they hit the cache. A full refresh runs at least weekly so unfavorites drop out.
@@ -160,6 +170,7 @@ docker-compose.host-x11.yml # Optional host X11 override
 .env.example                # Template for server .env
 requirements.txt            # Qt app dependencies
 requirements-web.txt        # Web UI dependencies
+docs/screenshots/           # Browser UI screenshots used in this README
 ```
 
 ## Versioning
